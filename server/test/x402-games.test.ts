@@ -64,6 +64,8 @@ test('GET /api/x402/games emits holosol.game.v1 with verifiable DB-derived proof
   for (const g of j.games) {
     assert.equal(g.playableNow, true)
     assert.ok(g.expectedValueBps > 0, `expected positive EV for seeded 100bp pool on ${g.id}`)
+    assert.ok(g.activeGameState && typeof g.activeGameState.slot === 'number')
+    assert.ok(g.equilibrium && typeof g.equilibrium.strategy === 'string')
     assert.ok(g.proof.recentTxSigs.length >= 1)
     assert.match(g.verifyCurl, /^curl -s 'https:\/\/ftl\.holosol\.xyz\//)
   }

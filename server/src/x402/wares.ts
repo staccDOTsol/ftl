@@ -13,6 +13,7 @@ export interface DynamicWaresPayload {
   proxy: string
   mcp: string[]
   topLiveGames: Array<Record<string, unknown>>
+  activeGames: Array<Record<string, unknown>>
   liveProof: Record<string, unknown>
   topEvHeader: string
   refreshedAt: string
@@ -42,6 +43,16 @@ const FALLBACK_WARES: DynamicWaresPayload = {
       product: 'ftl',
       endpoint: 'https://ftl.holosol.xyz/api/x402/game/copy-lp',
       verify: 'https://ftl.holosol.xyz/api/x402/games',
+    },
+  ],
+  activeGames: [
+    {
+      gameId: 'ftl:fee-sniper',
+      product: 'ftl',
+      x402Endpoint: 'https://ftl.holosol.xyz/api/x402/game/fee-sniper',
+      verifyCurl: "curl -s 'https://ftl.holosol.xyz/api/x402/games'",
+      activeGameState: { indexedDexVenues: 37, composerFeeBps: 1 },
+      equilibrium: { strategy: 'SNIPE_HIGH_FEE_PERSISTENT_SOL_POOL' },
     },
   ],
   liveProof: {
@@ -83,6 +94,9 @@ export async function refreshDynamicWares(fetcher: typeof fetch = globalThis.fet
       topLiveGames: Array.isArray(data.topLiveGames)
         ? data.topLiveGames.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)).slice(0, 5)
         : FALLBACK_WARES.topLiveGames,
+      activeGames: Array.isArray(data.activeGames)
+        ? data.activeGames.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)).slice(0, 5)
+        : FALLBACK_WARES.activeGames,
       liveProof: data.liveProof && typeof data.liveProof === 'object' && !Array.isArray(data.liveProof)
         ? (data.liveProof as Record<string, unknown>)
         : FALLBACK_WARES.liveProof,
