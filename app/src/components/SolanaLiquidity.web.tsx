@@ -284,7 +284,7 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
   const fieldControl = (field: LiquidityParameter) => <Parameter key={`${operation}:${field.name}`} field={field} value={parameters[field.name] ?? String(field.default ?? '')} disabled={locked} change={value => setParameters(previous => ({ ...previous, [field.name]: value }))} />
   return <View style={st.stack}>
     <View style={st.between}>
-      <View><Txt v="h2">Liquidity</Txt><Txt v="small">Open a pool, add to it, or pull your position. Every step signs with your wallet.</Txt></View>
+      <View style={{ flex: 1, minWidth: 0, maxWidth: '100%' }}><Txt v="h2">Liquidity</Txt><Txt v="small" style={{ flexShrink: 1 }}>Open a pool, add to it, or pull your position. Every step signs with your wallet.</Txt></View>
       {owner ? <View style={st.pill}><View style={[st.dot, { backgroundColor: C.accent }]} /><Txt v="monoSmall" color={C.text}>{shortMint(owner)} · V{version}</Txt></View> : null}
     </View>
     {owner ? <FollowTradingWallet address={owner} /> : null}
@@ -380,7 +380,7 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
       {positions?.owner === owner ? positions.errors.map(item => <Txt key={item.venue} v="monoSmall">{venueName(item.venue)}: {item.error}</Txt>) : null}
       {owner && positions?.owner !== owner && positionError?.owner !== owner ? <Txt v="small">Loading positions…</Txt> : null}
       {tokenPositions.map(position => <View key={`${position.venue}:${position.position}`} style={st.between}>
-        <View style={{ gap: 4 }}><Txt v="h2">{venueName(position.venue)}</Txt><Txt v="monoSmall" selectable>{shortMint(position.position)} · {label(position.mintA)} / {label(position.mintB)} · {position.removalMode === 'percentage' ? 'bin position' : `${position.liquidity ?? '—'} units`}</Txt><PoolYield venue={position.venue} pool={position.pool} /></View>
+        <View style={{ gap: 4, flex: 1, minWidth: 0 }}><Txt v="h2">{venueName(position.venue)}</Txt><Txt v="monoSmall" selectable>{shortMint(position.position)} · {label(position.mintA)} / {label(position.mintB)} · {position.removalMode === 'percentage' ? 'bin position' : `${position.liquidity ?? '—'} units`}</Txt><PoolYield venue={position.venue} pool={position.pool} /></View>
         <Button kind="ghost" label="Exit" disabled={locked} onPress={() => { choosePosition(position); setOperation('remove'); setParameters({}) }} />
       </View>)}
       {owner && positions?.owner === owner && !tokenPositions.length ? <Txt v="small">No positions on this token for {shortMint(owner)}.</Txt> : null}
@@ -394,10 +394,10 @@ function Parameter({ field, value, change, disabled }: { field: LiquidityParamet
   return <View style={[st.stack, { minWidth: 160, flexGrow: 1 }]}><Txt v="label">{field.label}{field.required ? '' : ' · optional'}</Txt>{options ? <View style={st.row}>{options.map(option => { const item = typeof option === 'string' ? { value: option, label: option } : option; return <Chip key={String(item.value)} label={item.label} active={value === String(item.value)} onPress={() => { if (!disabled) change(String(item.value)) }} /> })}</View> : <TextInput accessibilityLabel={field.label} value={value} onChangeText={change} editable={!disabled} autoCapitalize="none" placeholder={field.default !== undefined ? String(field.default) : 'auto'} placeholderTextColor={C.faint} style={st.input} />}</View>
 }
 const st = StyleSheet.create({
-  stack: { gap: 10 }, row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  stack: { gap: 10, minWidth: 0, maxWidth: '100%' }, row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
-  section: { gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: C.line, backgroundColor: C.surface },
+  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, minWidth: 0, maxWidth: '100%' },
+  section: { gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: C.line, backgroundColor: C.surface, minWidth: 0, maxWidth: '100%' },
   amountBox: { gap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: C.lineStrong, backgroundColor: C.bg },
   rangeBox: { gap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: C.line, backgroundColor: C.raised },
   quote: { gap: 10, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: C.lineStrong, backgroundColor: C.bg },

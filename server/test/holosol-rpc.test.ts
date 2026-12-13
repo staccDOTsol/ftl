@@ -73,6 +73,59 @@ test('createHolosolFailoverFetch fails over on 503/402/network error and auto-pr
   assert.equal(seen[1].auth, null)
 })
 
+test('createHolosolFailoverFetch fails over to chi1.holosol.xyz with Bearer auth on 429 and retries once after backoff', async () => {
+  let clock = 5000
+  const sleeps: number[] = []
+  const seen: { url: string; auth: string | null }[] = []
+  let chi1Calls = 0
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    seen.push({ url, auth: new Headers(init?.headers).get('authorization') })
+    if (url === 'https://rpc.holosol.xyz/') {
+      return new Response('rate limited', { status: 429 })
+    }
+    if (url === 'https://chi1.holosol.xyz/') {
+      chi1Calls++
+      if (chi1Calls === 1) return new Response(JSON.stringify({ ok: true, node: 'chi1' }), { status: 200 })
+      if (chi1Calls === 2) return new Response('rate limited', { status: 429 })
+      return new Response(JSON.stringify({ ok: true, retry: true }), { status: 200 })
+    }
+    return new Response('rate limited', { status: 429 })
+  }) as typeof fetch
+
+  const wrapped = createHolosolFailoverFetch({
+    fleetToken: 'fleet_tok_secret',
+    fallbackUrls: ['https://chi1.holosol.xyz/', 'https://helius.example/rpc'],
+    baseFetch: fakeFetch,
+    cooldownMs: 10_000,
+    retry429Attempts: 1,
+    retry429BaseDelayMs: 200,
+    now: () => clock,
+    sleep: async ms => { sleeps.push(ms); clock += ms },
+    random: () => 0.5,
+  })
+
+  // 1) Primary 429 -> fails over to chi1.holosol.xyz preserving Bearer token
+  const r1 = await wrapped('https://rpc.holosol.xyz/', { method: 'POST', body: '{}' })
+  assert.equal(r1.status, 200)
+  assert.deepEqual(seen, [
+    { url: 'https://rpc.holosol.xyz/', auth: 'Bearer fleet_tok_secret' },
+    { url: 'https://chi1.holosol.xyz/', auth: 'Bearer fleet_tok_secret' },
+  ])
+  assert.deepEqual(sleeps, [])
+
+  // 2) All endpoints 429 on first pass -> sleeps backoff, retries, chi1 succeeds on pass 2 (and Helius received no Bearer token)
+  seen.length = 0
+  clock += 11_000
+  const r2 = await wrapped('https://rpc.holosol.xyz/', { method: 'POST', body: '{}' })
+  assert.equal(r2.status, 200)
+  assert.equal(sleeps.length, 1)
+  assert.equal(sleeps[0], 250)
+  const heliusCall = seen.find(s => s.url === 'https://helius.example/rpc')
+  assert.ok(heliusCall)
+  assert.equal(heliusCall.auth, null)
+})
+
 test('jsonTxToNTx converts Holosol WSS transactionNotification payload into NTx', () => {
   const dummyProg = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P'
   const dummyUser = '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth'

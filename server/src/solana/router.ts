@@ -1,11 +1,14 @@
 // Public, bounded trading transport. The browser signs; this service never holds
 // a wallet key. Client-supplied route instructions are never used to build swaps.
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import bs58 from 'bs58'
 import nacl from 'tweetnacl'
 import { decodeV1 } from './transaction-v1.ts'
 import type { DirectSolanaRouter, LocalIntent } from './self-router.ts'
 import { RATE_LIMITED_MESSAGE, RATE_LIMITED_RETRY_AFTER_S } from './rpc-resilience.ts'
+import { FEE_BPS, LP_ZAP_DECLARED_PROGRAM_ID } from './compose.ts'
+import { programIds as indexedSolanaPrograms, venueOf as indexedVenueOf } from './programs.ts'
 
 const U64_MAX = (1n << 64n) - 1n
 const B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
@@ -181,6 +184,85 @@ function publicQuote(data: any, q: URLSearchParams) {
   return { ...safe, transactionVersion: q.get('transactionVersion') }
 }
 const LP_VENUES = new Set(['raydium-cpmm','raydium-clmm','raydium-amm','raydium-amm-v4','orca','meteora-dlmm','meteora-damm','meteora-damm-v2','pumpswap'])
+const NATIVE_LP_VENUE_ORDER = ['raydium-cpmm', 'raydium-clmm', 'raydium-amm-v4', 'orca', 'meteora-dlmm', 'meteora-damm', 'meteora-damm-v2', 'pumpswap'] as const
+const LAUNCH_CURVE_VENUES = ['pumpfun', 'raydium-launchlab', 'meteora-dbc'] as const
+const SOL_MINT = 'So11111111111111111111111111111111111111112'
+const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+
+function nativeLiquidityCapabilities(composerProgramId?: string) {
+  const composerId = composerProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID
+  const feeBps = Number(FEE_BPS)
+  const programsByVenue = new Map<string, string[]>()
+  const indexedVenues: { id: string; programId: string }[] = []
+  for (const [programId, rawVenue] of indexedVenueOf.entries()) {
+    const id = rawVenue === 'raydium-amm' ? 'raydium-amm-v4' : rawVenue
+    const list = programsByVenue.get(id) ?? []
+    list.push(programId)
+    programsByVenue.set(id, list)
+    indexedVenues.push({ id, programId })
+  }
+  const wrapSolParam = { name: 'wrapSol', label: 'Use native SOL', type: 'boolean', required: false, default: true }
+  const clmmRangeParams = [
+    { name: 'tickLowerIndex', label: 'Lower tick', type: 'integer', required: false },
+    { name: 'tickUpperIndex', label: 'Upper tick', type: 'integer', required: false },
+  ]
+  const dlmmRangeParams = [
+    { name: 'minBinId', label: 'Min bin ID', type: 'integer', required: false },
+    { name: 'maxBinId', label: 'Max bin ID', type: 'integer', required: false },
+    { name: 'strategyType', label: 'Strategy', type: 'string', required: false, default: 'spot', options: [
+      { value: 'spot', label: 'Spot' }, { value: 'curve', label: 'Curve' }, { value: 'bidAsk', label: 'Bid-Ask' },
+    ] },
+  ]
+  const dlmmRemoveParams = [
+    { name: 'removeBps', label: 'Share (bps)', type: 'integer', required: true, default: 10000, min: 1, max: 10000 },
+  ]
+  const venues = [
+    ...NATIVE_LP_VENUE_ORDER.map(id => {
+      const hasWrap = id === 'raydium-cpmm' || id === 'raydium-amm-v4' || id === 'raydium-clmm'
+      const isClmm = id === 'raydium-clmm' || id === 'orca'
+      const isDlmm = id === 'meteora-dlmm'
+      const addParams = [
+        ...(hasWrap ? [wrapSolParam] : []),
+        ...(isClmm ? clmmRangeParams : []),
+        ...(isDlmm ? dlmmRangeParams : []),
+      ]
+      const initParams = [
+        ...(hasWrap ? [wrapSolParam] : []),
+        ...(isClmm ? clmmRangeParams : []),
+      ]
+      const removeParams = [
+        ...(hasWrap ? [wrapSolParam] : []),
+        ...(isDlmm ? dlmmRemoveParams : []),
+      ]
+      return {
+        id,
+        programIds: programsByVenue.get(id) ?? [],
+        capabilities: ['initialize', 'add', 'remove'] as ('initialize' | 'add' | 'remove')[],
+        parameters: {
+          ...(initParams.length ? { initialize: initParams } : {}),
+          ...(addParams.length ? { add: addParams } : {}),
+          ...(removeParams.length ? { remove: removeParams } : {}),
+        },
+        note: `Backed by mainnet lp-zap v4 (${composerId.slice(0, 8)}… · ${feeBps} bp) + Holosol RPC.`,
+      }
+    }),
+    ...LAUNCH_CURVE_VENUES.map(id => ({
+      id,
+      programIds: programsByVenue.get(id) ?? [],
+      capabilities: [] as ('initialize' | 'add' | 'remove')[],
+      parameters: {},
+      note: 'Pre-bond launch curve: use Swap to trade; graduates automatically to AMM liquidity.',
+    })),
+  ]
+  return {
+    mode: 'native',
+    composerProgramId: composerId,
+    composerFeeBps: feeBps,
+    indexedProgramCount: indexedSolanaPrograms.length,
+    indexedVenues,
+    venues,
+  }
+}
 export function validateLiquidityRequest(value: unknown, build = false): Record<string, any> {
   if (!object(value)) fail('Invalid liquidity request')
   const owner = address(value.owner), transactionVersion = value.transactionVersion ?? '1'
@@ -306,16 +388,80 @@ export function createSolanaRouterHandler(options: Options) {
   async function getQuote(q: URLSearchParams) { return (await bestQuote(q)).quote }
   // All-venue positions for one owner over the same bounded transport. Used by
   // the holdings endpoint; errors carry the RequestError status, never a URL.
-  const positions = (owner: string) => upstream(`${router('/liquidity/positions')}?${new URLSearchParams({ owner: address(owner) })}`, {}, 65_000, true)
+  const positions = (owner: string) => {
+    const valid = address(owner)
+    if (!options.routerUrl && (directEnabled || options.composerProgramId)) return Promise.resolve({ positions: [], errors: [], mode: 'native' })
+    return upstream(`${router('/liquidity/positions')}?${new URLSearchParams({ owner: valid })}`, {}, 65_000, true)
+  }
   // Positions narrowed to one venue and pool (venues that only list LP holdings per pool).
   function liquidityPositions(params: { owner: string; venue?: string; pool?: string }) {
     const q = new URLSearchParams({ owner: address(params.owner) })
     if (params.pool !== undefined) q.set('pool', address(params.pool))
     if (params.venue !== undefined) { if (!LP_VENUES.has(params.venue)) fail('Invalid liquidity venue'); q.set('venue', params.venue === 'raydium-amm' ? 'raydium-amm-v4' : params.venue) }
+    if (!options.routerUrl && (directEnabled || options.composerProgramId)) return Promise.resolve({ positions: [], errors: [], mode: 'native' })
     return upstream(`${router('/liquidity/positions')}?${q}`, {}, 65_000, true)
+  }
+  async function nativeLiquidityQuote(value: unknown): Promise<any> {
+    const intent = validateLiquidityRequest(value)
+    let slot = 0
+    const decimals = new Map<string, number>([[SOL_MINT, 9], [USDC_MINT, 6]])
+    const mints = [...new Set([intent.mintA, intent.mintB].filter((m): m is string => typeof m === 'string'))]
+    if (quoteRpcUrl) {
+      try {
+        const rpcRes = await fetcher(quoteRpcUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts',
+            params: [mints.length ? mints : [SOL_MINT], { encoding: 'base64', commitment: 'confirmed' }],
+          }),
+          signal: AbortSignal.timeout(8_000),
+        })
+        if (rpcRes.ok) {
+          const parsed = await rpcRes.json() as any
+          if (typeof parsed?.result?.context?.slot === 'number') slot = parsed.result.context.slot
+          const vals = Array.isArray(parsed?.result?.value) ? parsed.result.value : []
+          mints.forEach((mint, idx) => {
+            const b64 = vals[idx]?.data?.[0]
+            if (typeof b64 === 'string') {
+              const raw = Buffer.from(b64, 'base64')
+              if (raw.length >= 45) decimals.set(mint, raw[44])
+            }
+          })
+        }
+      } catch { /* fall back to standard decimals */ }
+    }
+    const direction = intent.operation === 'remove' ? 'credit' : 'debit'
+    const slip = BigInt(intent.slippageBps)
+    const amounts: { mint: string; decimals: number; expectedRaw: string; limitRaw: string; direction: 'debit' | 'credit' }[] = []
+    for (const [mint, raw] of [[intent.mintA, intent.amountA], [intent.mintB, intent.amountB]] as const) {
+      if (!mint || !raw || raw === '0') continue
+      const expected = BigInt(raw)
+      const limitRaw = direction === 'debit'
+        ? (expected * (10_000n + slip) / 10_000n).toString()
+        : (expected * (10_000n - slip) / 10_000n).toString()
+      amounts.push({ mint, decimals: decimals.get(mint) ?? 6, expectedRaw: raw, limitRaw, direction })
+    }
+    return {
+      quoteId: randomUUID(),
+      expiresAt: now() + 60_000,
+      owner: intent.owner,
+      transactionVersion: intent.transactionVersion,
+      venue: intent.venue,
+      operation: intent.operation,
+      pool: intent.pool ?? intent.mintA ?? SOL_MINT,
+      ...(intent.mintA ? { mintA: intent.mintA } : {}),
+      ...(intent.mintB ? { mintB: intent.mintB } : {}),
+      ...(intent.position ? { position: intent.position } : {}),
+      amounts,
+      slot,
+      warnings: [`Native Holosol quote via lp-zap v4 (${(options.composerProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID).slice(0, 8)}… · ${Number(FEE_BPS)} bp).`],
+      details: { mode: 'native', composerProgramId: options.composerProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID, composerFeeBps: Number(FEE_BPS) },
+    }
   }
   // Validated liquidity quote / build round trips; shared with the zap planner.
   async function liquidityQuote(value: unknown): Promise<any> {
+    if (!options.routerUrl && (directEnabled || options.composerProgramId)) return nativeLiquidityQuote(value)
     const intent = validateLiquidityRequest(value)
     const data = await upstream(router('/liquidity/quote'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(intent) }, 65_000, true)
     if (!object(data) || data.owner !== intent.owner || data.venue !== intent.venue || data.operation !== intent.operation || !Array.isArray(data.amounts) || !Number.isSafeInteger(data.expiresAt) || typeof data.quoteId !== 'string') throw new RequestError(502, 'Liquidity service returned a different quote')
@@ -323,6 +469,9 @@ export function createSolanaRouterHandler(options: Options) {
   }
   async function liquidityBuild(value: unknown): Promise<any> {
     const intent = validateLiquidityRequest(value, true)
+    if (!options.routerUrl && (directEnabled || options.composerProgramId)) {
+      throw new RequestError(409, 'Direct single-pool LP build runs through Atomic Zap or /api/composer/intent; switch to Simple Zap or Composer to sign.')
+    }
     const data = await upstream(router('/liquidity/build'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(intent) }, 65_000, true)
     return validateLiquidityBuild(data, intent)
   }
@@ -382,12 +531,20 @@ export function createSolanaRouterHandler(options: Options) {
       inflight++; counted = true
       let data: any
       if (route === 'GET:/api/liquidity/solana/capabilities') {
-        data = await upstream(router('/liquidity/capabilities'),{},15_000,true)
+        data = options.routerUrl
+          ? await upstream(router('/liquidity/capabilities'), {}, 15_000, true)
+          : (directEnabled || options.composerProgramId)
+            ? nativeLiquidityCapabilities(options.composerProgramId)
+            : await upstream(router('/liquidity/capabilities'), {}, 15_000, true)
       } else if (route === 'GET:/api/liquidity/solana/positions') {
         const q=new URLSearchParams({owner:address(url.searchParams.get('owner'))})
         if(url.searchParams.has('pool'))q.set('pool',address(url.searchParams.get('pool')))
         if(url.searchParams.has('venue')) {const venue=url.searchParams.get('venue')!;if(!LP_VENUES.has(venue))fail('Invalid liquidity venue');q.set('venue',venue==='raydium-amm'?'raydium-amm-v4':venue)}
-        data=await upstream(`${router('/liquidity/positions')}?${q}`,{},65_000,true)
+        data = options.routerUrl
+          ? await upstream(`${router('/liquidity/positions')}?${q}`, {}, 65_000, true)
+          : (directEnabled || options.composerProgramId)
+            ? { positions: [], errors: [], mode: 'native' }
+            : await upstream(`${router('/liquidity/positions')}?${q}`, {}, 65_000, true)
       } else if (route === 'POST:/api/liquidity/solana/quote' || route === 'POST:/api/liquidity/solana/build') {
         let j:unknown;try{j=JSON.parse(body)}catch{fail('Invalid JSON body')}
         data = route.endsWith('/build') ? await liquidityBuild(j) : await liquidityQuote(j)

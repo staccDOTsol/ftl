@@ -202,31 +202,60 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     recognizedPrograms[program] = venue
   }
 
+  let blockhashCache: { at: number; blockhash: string; lastValidBlockHeight: number } | null = null
+
   async function rpc(method: string, params: unknown[]): Promise<any> {
     if (!options.rpcUrl) throw new Error('Solana RPC not configured')
-    const r = await fetcher(options.rpcUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (!r.ok) throw new Error(`RPC HTTP ${r.status}`)
-    const j = await r.json() as any
-    if (j?.error) throw new Error(typeof j.error?.message === 'string' ? j.error.message : 'RPC error')
-    return j?.result
+    let lastStatus = 0
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await fetcher(options.rpcUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (r.ok) {
+        const j = await r.json() as any
+        if (j?.error) throw new Error(typeof j.error?.message === 'string' ? j.error.message : 'RPC error')
+        return j?.result
+      }
+      lastStatus = r.status
+      await r.body?.cancel().catch(() => {})
+      if (attempt === 0 && (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504)) {
+        await new Promise<void>(resolve => setTimeout(resolve, 250))
+        continue
+      }
+      throw new Error(`RPC HTTP ${r.status}`)
+    }
+    throw new Error(`RPC HTTP ${lastStatus}`)
   }
 
   async function getFreshBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number; builtAt: number; builtAtMs: number; expiresAtMs: number }> {
+    const now = Date.now()
+    if (blockhashCache && now - blockhashCache.at < 3_000) {
+      return {
+        blockhash: blockhashCache.blockhash,
+        lastValidBlockHeight: blockhashCache.lastValidBlockHeight,
+        builtAt: now,
+        builtAtMs: now,
+        expiresAtMs: now + 60_000,
+      }
+    }
     const res = await rpc('getLatestBlockhash', [{ commitment: 'confirmed' }])
     const value = res?.value ?? res
     if (!value?.blockhash) throw new Error('Could not fetch recent blockhash')
-    const now = Date.now()
-    return {
+    const fetchedAt = Date.now()
+    blockhashCache = {
+      at: fetchedAt,
       blockhash: String(value.blockhash),
       lastValidBlockHeight: Number(value.lastValidBlockHeight ?? 0),
-      builtAt: now,
-      builtAtMs: now,
-      expiresAtMs: now + 60_000,
+    }
+    return {
+      blockhash: blockhashCache.blockhash,
+      lastValidBlockHeight: blockhashCache.lastValidBlockHeight,
+      builtAt: fetchedAt,
+      builtAtMs: fetchedAt,
+      expiresAtMs: fetchedAt + 60_000,
     }
   }
 
@@ -641,7 +670,8 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     const pubkeys = [...intent.matchAll(/[1-9A-HJ-NP-Za-km-z]{32,44}/g)].map(m => m[0]).filter(validPublicKey)
 
     // 1. Greedy swap / buy / zap intent via live DirectSolanaRouter (1-hop & 2-hop atomic lp-zap)
-    if (/\b(buy|swap|zap)\b/.test(lower) && options.router) {
+    const isExplicitSwapOrZap = /\b(buy|swap)\b/.test(lower) || (/(?<!lp-)\bzap\b/.test(lower) && !/\bwrap\b/.test(lower))
+    if (isExplicitSwapOrZap && options.router) {
       const targetMint = pubkeys.find(k => k !== SOL_MINT && k !== payerStr)
         ?? options.hotTokens?.(5).find(t => t.address && t.address !== SOL_MINT)?.address
       if (targetMint) {
@@ -655,13 +685,20 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
             swapMode: 'ExactIn',
             transactionVersion: '0',
           })
-          const quote = await options.router.quote(q)
-          const built = await options.router.buildSwap({
-            userPublicKey: payerStr,
-            quoteResponse: quote,
-            wrapAndUnwrapSol: true,
-            transactionVersion: '0',
-          })
+          const routeWithTimeout = async () => {
+            const quote = await options.router!.quote(q)
+            const built = await options.router!.buildSwap({
+              userPublicKey: payerStr,
+              quoteResponse: quote,
+              wrapAndUnwrapSol: true,
+              transactionVersion: '0',
+            })
+            return { quote, built }
+          }
+          const { quote, built } = await Promise.race([
+            routeWithTimeout(),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Direct swap quote timed out; falling back to atomic lp-zap plan')), 6_000)),
+          ])
           const now = Date.now()
           const simulation = await simulateTx(built.swapTransaction)
           plans.push({

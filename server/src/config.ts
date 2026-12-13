@@ -13,6 +13,7 @@ const solanaRpc = env('SOLANA_RPC_URL') ?? (holosolFleetToken ? 'https://rpc.hol
 const solanaWss = env('SOLANA_WSS_URL') ?? (holosolFleetToken ? 'wss://rpc.holosol.xyz/ws' : undefined)
 const solanaStreamTransport = env('SOLANA_STREAM_TRANSPORT') ?? 'auto'
 const solanaRpcFallback = env('SOLANA_RPC_FALLBACK_URL')
+const solanaRpcSecondary = env('SOLANA_RPC_SECONDARY_URL') ?? (holosolFleetToken && isHolosolHost(solanaRpc) && !solanaRpc?.toLowerCase().includes('chi1.holosol.xyz') ? 'https://chi1.holosol.xyz/' : undefined)
 const solanaDasFallback = env('SOLANA_DAS_FALLBACK_URL') ?? solanaRpcFallback
 const yellowstoneGrpcUrl = env('YELLOWSTONE_GRPC_URL') ?? (holosolFleetToken ? 'https://grpc.holosol.xyz' : undefined)
 function isHolosolHost(raw: string | undefined): boolean {
@@ -69,6 +70,7 @@ export const config = {
   solanaRpc,
   solanaWss,
   solanaStreamTransport,
+  solanaRpcSecondary,
   solanaRpcFallback,
   solanaDasFallback,
   // Quote/trade reads (direct router pool state, wrap/zap/holdings balance
@@ -95,7 +97,7 @@ export const config = {
   retainDays: Number(env('RETAIN_DAYS') ?? 14),
 }
 
-const urlSecrets = [config.solanaRpc, config.solanaWss, config.solanaRpcFallback, config.solanaDasFallback, config.solanaQuoteRpc, config.solanaDasRpc, env('HELIUS_WAAS_SECURE_RPC_URL'), config.heliusLaserstreamUrl, config.yellowstoneGrpcUrl, config.tritonGrpcUrl, config.drpcGeyserUrl, config.rhWss, config.rhHttp]
+const urlSecrets = [config.solanaRpc, config.solanaWss, config.solanaRpcSecondary, config.solanaRpcFallback, config.solanaDasFallback, config.solanaQuoteRpc, config.solanaDasRpc, env('HELIUS_WAAS_SECURE_RPC_URL'), config.heliusLaserstreamUrl, config.yellowstoneGrpcUrl, config.tritonGrpcUrl, config.drpcGeyserUrl, config.rhWss, config.rhHttp]
   .flatMap(raw => {
     if (!raw) return []
     try {
