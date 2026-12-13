@@ -55,6 +55,11 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .lq-brand-word { color: var(--lq-text); font: 21px/1 var(--lq-bold); letter-spacing: -1px; }
 .lq-brand-holo { font: 9px/1 var(--lq-mono); letter-spacing: 1px; color: var(--lq-accent); background: var(--lq-accent-dim); border: 1px solid oklch(.87 .165 165 / .28); padding: 3px 6px; border-radius: 4px; text-transform: uppercase; }
 .lq-status-holo { color: var(--lq-muted); font: 10px var(--lq-mono); }
+.lq-dev-strip { display: inline-flex; align-items: center; gap: 10px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.lq-dev-strip::-webkit-scrollbar { display: none; }
+.lq-dev-tag { font: 9px/1 var(--lq-mono); color: var(--lq-accent); background: var(--lq-accent-dim); border: 1px solid oklch(.87 .165 165 / .28); padding: 2px 5px; border-radius: 3px; letter-spacing: .8px; }
+.lq-dev-strip > button, .lq-dev-strip > a { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; padding: 2px 0; color: var(--lq-faint); font: 10px var(--lq-mono); white-space: nowrap; }
+.lq-dev-strip > button:hover, .lq-dev-strip > a:hover { color: var(--lq-accent); }
 .lq-venue-strip { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px; padding: 10px 16px 0; scrollbar-width: none; }
 .lq-venue-strip::-webkit-scrollbar { display: none; }
 .lq-venue-badge { --venue-hue: 165; display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 5px; border: 1px solid oklch(.78 .14 var(--venue-hue) / .28); background: oklch(.78 .14 var(--venue-hue) / .09); color: oklch(.86 .12 var(--venue-hue)); font: 9px/1.2 var(--lq-mono); white-space: nowrap; flex-shrink: 0; }

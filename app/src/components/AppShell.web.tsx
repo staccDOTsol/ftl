@@ -7,9 +7,10 @@ import { useLive } from '@/lib/live'
 import { useSocial } from '@/lib/social'
 import { isMintLike } from '@/lib/swap-link'
 import { onWalletConnectRequest, useWalletSession } from '@/lib/wallet-session'
+import { LP_ZAP_V4_PROGRAM_ID } from '@/lib/known-programs'
 import type { FlowEvent, TokenSummary, WalletSummary } from '@/lib/types'
 import { KIND } from '@/theme'
-import { AppLink, Avatar, Dialog, Icon, LiveBadge, Notice, Placeholder, ToastProvider, type IconName } from './MarketUI.web'
+import { AppLink, Avatar, Dialog, Icon, LiveBadge, Notice, Placeholder, ToastProvider, useToast, type IconName } from './MarketUI.web'
 import '@/global.css'
 import WalletObserver from './WalletObserver.web'
 
@@ -41,6 +42,7 @@ function Shell({ children }: { children: ReactNode }) {
   const live = useLive()
   const social = useSocial()
   const session = useWalletSession()
+  const toast = useToast()
   const [search, setSearch] = useState(false)
   const [wallet, setWallet] = useState<false | 'browse' | 'sign'>(false)
   const [menu, setMenu] = useState(false)
@@ -110,8 +112,15 @@ function Shell({ children }: { children: ReactNode }) {
       <footer className="lq-statusbar">
         <button type="button" onClick={() => setStatus(value => !value)}><LiveBadge compact /><span>{live.connected ? 'LIVE' : live.healthy ? 'HTTP' : 'SYNCING'}</span></button>
         <span className="lq-status-prices">SOL <b>{live.status?.prices?.SOL ? `$${live.status.prices.SOL.toFixed(2)}` : '—'}</b><i /> ETH <b>{live.status?.prices?.ETH ? `$${live.status.prices.ETH.toFixed(2)}` : '—'}</b></span>
-        <span className="lq-status-holo">HOLOSOL RPC · 1 bp lp-zap</span>
-        <AppLink href="/swap?mode=liquidity">ZAP <Icon name="arrow" size={12} /></AppLink>
+        <div className="lq-dev-strip" aria-label="Developer endpoints">
+          <span className="lq-dev-tag">DEV</span>
+          <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(LP_ZAP_V4_PROGRAM_ID); toast('Copied lp-zap ETZVHj…AnQ') } catch { toast('Copy failed', true) } }} title="Copy mainnet lp-zap v4 program ID">lp-zap {short(LP_ZAP_V4_PROGRAM_ID, 4)} <Icon name="copy" size={10} /></button>
+          <a href="/api/composer/health" target="_blank" rel="noreferrer">/api/composer</a>
+          <a href="/api/venues/solana" target="_blank" rel="noreferrer">/api/venues</a>
+          <a href="/llms.txt" target="_blank" rel="noreferrer">/llms.txt</a>
+          <a href="https://holosol.xyz" target="_blank" rel="noreferrer">holosol.xyz ↗</a>
+        </div>
+        <AppLink href="/swap">ZAP <Icon name="arrow" size={12} /></AppLink>
       </footer>
       <nav className="lq-mobile-nav" aria-label="Quick navigation">
         {NAV.map(item => <AppLink key={item.href} href={item.href} current={selected(item.href)} className={selected(item.href) ? 'is-active' : ''}><Icon name={item.icon} size={19} /><span>{item.label}</span></AppLink>)}
