@@ -14,6 +14,8 @@ export default function Root({ children }: PropsWithChildren) {
         <title>FTL · Live LP</title>
         <meta name="description" content="Live Solana LP firehose, 1-tx atomic lp-zap, and direct DEX routing powered by HOLOSOL." />
         <link rel="manifest" href="/manifest.json" />
+        <link rel="payment" href="https://holosol.xyz/.well-known/x402.json" />
+        <link rel="llms" href="/llms.txt" />
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content="FTL · HOLOSOL" />
         <meta property="og:title" content="FTL · Live LP" />
