@@ -3235,13 +3235,32 @@ export async function dispatchDynamicMcpTool(
  * Returns `null` when the pathname does not belong to the dynamic spawner.
  * When `deps.res` is provided, also writes the HTTP response directly.
  */
+const TRUSTED_DYNAMIC_HOSTS = new Set([
+  'ftl.holosol.xyz',
+  'ftl.lping.fun',
+  'liquidityxyz.fun',
+  'www.liquidityxyz.fun',
+])
+
+const discoveredJsonCache = new WeakMap<DynamicX402Spawner, Map<string, { at: number; count: number; json: string }>>()
+
+function resolveDynamicOrigin(req: IncomingMessage | DynamicRouteRequestLike, fallbackOrigin: string): string {
+  const headers = (req as any)?.headers ?? {}
+  const xfh = headers['x-forwarded-host']
+  const host = headers.host
+  const raw = (Array.isArray(xfh) ? xfh[0] : xfh) ?? (Array.isArray(host) ? host[0] : host) ?? ''
+  const cleaned = String(raw).split(',')[0].trim().toLowerCase().replace(/:\d+$/, '')
+  if (cleaned && TRUSTED_DYNAMIC_HOSTS.has(cleaned)) return `https://${cleaned}`
+  return fallbackOrigin
+}
+
 export async function handleDynamicX402Route(
   req: IncomingMessage | DynamicRouteRequestLike,
   urlInput: URL | string,
   deps: DynamicSpawnerDeps = {},
 ): Promise<DynamicRouteResponse | null> {
   const spawner = deps.spawner ?? getDefaultDynamicSpawner()
-  const origin = normalizeOrigin(deps.publicOrigin)
+  const origin = resolveDynamicOrigin(req, normalizeOrigin(deps.publicOrigin))
   const url = typeof urlInput === 'string' ? new URL(urlInput, origin) : urlInput
   const method = String(req.method ?? 'GET').toUpperCase()
   const rawPath = url.pathname.replace(/\/+$/, '') || '/'
@@ -3266,6 +3285,75 @@ export async function handleDynamicX402Route(
   // 1. Free read catalog: GET /api/x402/discovered
   if ((method === 'GET' || method === 'HEAD') && cleanPath === '/api/x402/discovered') {
     const records = spawner.listRecords()
+    if (deps.res) {
+      let byOrigin = discoveredJsonCache.get(spawner)
+      if (!byOrigin) {
+        byOrigin = new Map()
+        discoveredJsonCache.set(spawner, byOrigin)
+      }
+      const now = Date.now()
+      const hit = byOrigin.get(origin)
+      let cachedJson: string
+      if (hit && hit.count === records.length && now - hit.at < 15_000) {
+        cachedJson = hit.json
+      } else {
+        const usageStats = spawner.getUsageStats()
+        cachedJson = JSON.stringify({
+          ok: true,
+          uncapped: true,
+          count: records.length,
+          activeCount: usageStats.activeCount,
+          dormantCount: usageStats.dormantCount,
+          stickyCount: usageStats.stickyCount,
+          rehydratedCount: usageStats.rehydratedCount,
+          resurrectedCount: usageStats.resurrectedCount,
+          prunedUnusedCount: usageStats.prunedUnusedCount,
+          lastPrunedAt: usageStats.lastPrunedAt,
+          idlePruneMs: usageStats.idlePruneMs,
+          recentHitWindowMs: usageStats.recentHitWindowMs,
+          origin,
+          endpoints: records.map((r) => ({
+            id: r.id,
+            path: r.path,
+            aliasPath: r.aliasPath,
+            method: r.method,
+            programId: r.programId,
+            programSlug: r.programSlug,
+            actionSlug: r.actionSlug,
+            actionName: r.actionName,
+            source: r.source,
+            txSamples: r.txSamples,
+            confidence: r.confidence,
+            priceMicroUsdc: r.priceMicroUsdc,
+            priceUsd: r.priceUsd,
+            summary: r.summary,
+            mcpToolName: r.mcpToolName,
+            isComposite: r.isComposite,
+            cpiPrograms: r.cpiPrograms,
+            cpiProvenance: r.cpiProvenance,
+            callsServed: r.callsServed,
+            settled: r.settled ?? 0,
+            revenueUsdcMicro: r.revenueUsdcMicro ?? 0,
+            probeHits: r.probeHits ?? 0,
+            sticky: Boolean(r.sticky),
+            status: r.status ?? 'active',
+            lastHitAt: r.lastHitAt ?? r.lastCalledAt ?? null,
+            spawnedAt: r.spawnedAt,
+          })),
+        })
+        byOrigin.set(origin, { at: now, count: records.length, json: cachedJson })
+      }
+      return emit({
+        status: 200,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'public, max-age=15, stale-while-revalidate=30',
+          'x-content-type-options': 'nosniff',
+          ...discoveryHeaders,
+        },
+        body: method === 'HEAD' ? '' : cachedJson,
+      })
+    }
     const usageStats = spawner.getUsageStats()
     const body = {
       ok: true,

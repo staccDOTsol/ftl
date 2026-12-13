@@ -21,7 +21,11 @@ export default function Root({ children }: PropsWithChildren) {
         <meta property="og:title" content="FTL · Live LP" />
         <meta property="og:description" content="Live Solana LP firehose, 1-tx atomic lp-zap, and direct DEX routing powered by HOLOSOL." />
         <meta property="og:url" content="https://ftl.holosol.xyz" />
-        <meta name="twitter:card" content="summary" />
+        <meta property="og:image" content="https://ftl.holosol.xyz/og.svg" />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:image" content="https://ftl.holosol.xyz/og.svg" />
         <meta name="twitter:title" content="FTL · Live LP" />
         <meta name="twitter:description" content="Live Solana LP firehose, 1-tx atomic lp-zap, and direct DEX routing powered by HOLOSOL." />
         <ScrollViewStyleReset />

@@ -520,7 +520,7 @@ export function createSolanaRouterHandler(options: Options) {
   }
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL, body: string): Promise<boolean> {
     const route = `${req.method}:${url.pathname}`
-    if (!['GET:/api/quote/solana', 'POST:/api/swap/solana', 'GET:/api/router/solana', 'POST:/api/solana/rpc', 'GET:/api/liquidity/solana/capabilities', 'GET:/api/liquidity/solana/positions', 'POST:/api/liquidity/solana/quote', 'POST:/api/liquidity/solana/build'].includes(route)) return false
+    if (!['GET:/api/quote/solana', 'GET:/api/solana/quote', 'POST:/api/swap/solana', 'POST:/api/solana/swap', 'GET:/api/router/solana', 'POST:/api/solana/rpc', 'GET:/api/liquidity/solana/capabilities', 'GET:/api/liquidity/solana/positions', 'POST:/api/liquidity/solana/quote', 'POST:/api/liquidity/solana/build'].includes(route)) return false
     let counted = false
     try {
       if (Buffer.byteLength(body) > 32_000) throw new RequestError(413, 'Trading request is too large')
@@ -554,11 +554,11 @@ export function createSolanaRouterHandler(options: Options) {
           data = { configured: true, status: 'ok', discovery: directRouterCoverage() }
         } else if (!options.routerUrl) data = { configured: false, status: 'unavailable' }
         else { const health = await upstream(router('/health'), {}, 5_000); data = { configured: true, status: health.status === 'ok' ? 'ok' : 'unavailable', discovery: health.discovery ?? null } }
-      } else if (route === 'GET:/api/quote/solana') data = await getQuote(quoteParams(url.searchParams))
+      } else if (route === 'GET:/api/quote/solana' || route === 'GET:/api/solana/quote') data = await getQuote(quoteParams(url.searchParams))
       else {
         let j: any
         try { j = JSON.parse(body) } catch { fail('Invalid JSON body') }
-        if (route === 'POST:/api/swap/solana') data = await buildSwap(j)
+        if (route === 'POST:/api/swap/solana' || route === 'POST:/api/solana/swap') data = await buildSwap(j)
         else {
           if (!options.rpcUrl) throw new RequestError(503, 'Solana wallet RPC is not configured yet')
           const request = validateRpc(j)

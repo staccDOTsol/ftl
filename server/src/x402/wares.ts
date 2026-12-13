@@ -5,8 +5,49 @@
 export const HOLOSOL_ARENA_URL = 'https://holosol.xyz/api/x402/arena'
 export const HOLOSOL_WARES_URL = 'https://holosol.xyz/api/x402/wares.json'
 export const HOLOSOL_CLAIM_URL = 'https://holosol.xyz/x402/claim'
+export const HOLOSOL_PULSE_URL = 'https://holosol.xyz/pulse'
+export const HOLOSOL_PULSE_LOOP_URL = 'https://holosol.xyz/pulse/api/loop'
+export const HX402_MINT = 'CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D'
+const FTL_FLEET_UA = 'ftl-revive/1 (stacc-fleet)'
 const PARLAY_WINDOW_SEC = 30
 const FRESHNESS_HALF_LIFE_MS = 10 * 60_000
+
+export interface FeedbackLoopSnapshot {
+  onchain: {
+    slot: number | null
+    toroSolNavSol: number | null
+    hx402Mint: string
+    programId: string
+  }
+  x402: {
+    origin: string
+    priceUsd: number
+    rails: ['base-usdc', 'solana-usdc']
+    live402PerHr: number
+    activeEndpoints: number
+  }
+  ui: {
+    url: string
+    pulseUrl: string
+    paritySource: 'live'
+  }
+}
+
+export interface LocalFeedbackState {
+  slot: number | null
+  live402PerHr: number
+  activeEndpoints: number
+  programId: string
+  origin?: string
+}
+
+interface PulseLoopCache {
+  slot: number | null
+  toroSolNavSol: number | null
+  live402PerHr: number | null
+  originsCount: number | null
+  refreshedAt: string | null
+}
 
 export interface ActiveGameParlayEntry {
   gameId: string
@@ -117,7 +158,15 @@ const FALLBACK_BASE: Omit<DynamicWaresPayload, 'parlay'> = {
 }
 
 let cachedBase: Omit<DynamicWaresPayload, 'parlay'> = { ...FALLBACK_BASE }
+let cachedPulseLoop: PulseLoopCache = {
+  slot: null,
+  toroSolNavSol: null,
+  live402PerHr: null,
+  originsCount: null,
+  refreshedAt: null,
+}
 let localRelevantSupplier: (() => ActiveGameParlayEntry | null) | null = null
+let localFeedbackSupplier: (() => LocalFeedbackState) | null = null
 let drawCounter = 0
 let timer: NodeJS.Timeout | null = null
 
@@ -235,11 +284,69 @@ export function setLocalRelevantGameSupplier(fn: (() => ActiveGameParlayEntry | 
   localRelevantSupplier = fn
 }
 
+export function setLocalFeedbackStateSupplier(fn: (() => LocalFeedbackState) | null): void {
+  localFeedbackSupplier = fn
+}
+
+export function getFeedbackLoopSnapshot(opts: { priceUsd?: number; origin?: string } = {}): FeedbackLoopSnapshot {
+  const local = localFeedbackSupplier ? localFeedbackSupplier() : null
+  const origin = opts.origin ?? local?.origin ?? 'https://ftl.holosol.xyz'
+  const slot = (typeof local?.slot === 'number' && local.slot > 0 ? local.slot : null) ?? cachedPulseLoop.slot
+  const localRate = typeof local?.live402PerHr === 'number' && Number.isFinite(local.live402PerHr) ? local.live402PerHr : 0
+  const live402PerHr = Math.max(localRate, cachedPulseLoop.live402PerHr ?? 0)
+  return {
+    onchain: {
+      slot,
+      toroSolNavSol: cachedPulseLoop.toroSolNavSol,
+      hx402Mint: HX402_MINT,
+      programId: local?.programId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ',
+    },
+    x402: {
+      origin,
+      priceUsd: typeof opts.priceUsd === 'number' && Number.isFinite(opts.priceUsd) ? opts.priceUsd : 0.0005,
+      rails: ['base-usdc', 'solana-usdc'],
+      live402PerHr,
+      activeEndpoints: local?.activeEndpoints ?? 17,
+    },
+    ui: {
+      url: origin,
+      pulseUrl: HOLOSOL_PULSE_URL,
+      paritySource: 'live',
+    },
+  }
+}
+
+export async function refreshPulseLoop(fetcher: typeof fetch = globalThis.fetch): Promise<void> {
+  try {
+    const resp = await fetcher(HOLOSOL_PULSE_LOOP_URL, {
+      method: 'GET',
+      headers: { accept: 'application/json', 'user-agent': FTL_FLEET_UA },
+      signal: AbortSignal.timeout(3_500),
+    })
+    if (!resp.ok) return
+    const data = (await resp.json()) as Record<string, unknown>
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return
+    const slot = typeof data.slot === 'number' && Number.isFinite(data.slot) && data.slot > 0 ? data.slot : cachedPulseLoop.slot
+    const toroSolNavSol = typeof data.toroSolNavSol === 'number' && Number.isFinite(data.toroSolNavSol) && data.toroSolNavSol > 0
+      ? data.toroSolNavSol
+      : cachedPulseLoop.toroSolNavSol
+    const live402PerHr = typeof data.live402PerHr === 'number' && Number.isFinite(data.live402PerHr) && data.live402PerHr >= 0
+      ? Math.round(data.live402PerHr)
+      : cachedPulseLoop.live402PerHr
+    const originsCount = typeof data.originsCount === 'number' && Number.isFinite(data.originsCount)
+      ? data.originsCount
+      : cachedPulseLoop.originsCount
+    cachedPulseLoop = { slot, toroSolNavSol, live402PerHr, originsCount, refreshedAt: new Date().toISOString() }
+  } catch {
+    // Keep last-known-good pulse loop cache (fail-open, 0ms hot-path)
+  }
+}
+
 export async function refreshDynamicWares(fetcher: typeof fetch = globalThis.fetch): Promise<DynamicWaresPayload> {
   try {
     const resp = await fetcher(HOLOSOL_WARES_URL, {
       method: 'GET',
-      headers: { accept: 'application/json' },
+      headers: { accept: 'application/json', 'user-agent': FTL_FLEET_UA },
       signal: AbortSignal.timeout(4_000),
     })
     if (!resp.ok) return getDynamicWares()
@@ -274,7 +381,11 @@ export async function refreshDynamicWares(fetcher: typeof fetch = globalThis.fet
 export function startWaresRefresher(intervalMs = 60_000): () => void {
   if (!timer) {
     void refreshDynamicWares()
-    timer = setInterval(() => { void refreshDynamicWares() }, Math.max(15_000, intervalMs))
+    void refreshPulseLoop()
+    timer = setInterval(() => {
+      void refreshDynamicWares()
+      void refreshPulseLoop()
+    }, Math.max(15_000, intervalMs))
     timer.unref()
   }
   return () => {
@@ -283,6 +394,10 @@ export function startWaresRefresher(intervalMs = 60_000): () => void {
       timer = null
     }
   }
+}
+
+export function getLivePulseSlot(): number {
+  return typeof cachedPulseLoop.slot === 'number' && cachedPulseLoop.slot > 0 ? cachedPulseLoop.slot : 0
 }
 
 export function getDynamicWares(contextProduct = 'ftl'): DynamicWaresPayload {

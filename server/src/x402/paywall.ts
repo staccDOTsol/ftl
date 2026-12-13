@@ -53,7 +53,7 @@ import {
   type X402ValidationIssue,
   type X402VerifyResult,
 } from './types.ts'
-import { getDynamicWares, getWaresHeaders } from './wares.ts'
+import { getDynamicWares, getFeedbackLoopSnapshot, getWaresHeaders } from './wares.ts'
 
 const MAX_PAYMENT_HEADER_BYTES = 32_768
 const DEFAULT_MAX_BODY_BYTES = 262_144
@@ -65,7 +65,7 @@ const MAX_REPLAY_ENTRIES = 10_000
 const DEFAULT_TRIAL_LIMIT_PER_IP = 3
 const DEFAULT_TRIAL_WINDOW_MS = 24 * 60 * 60 * 1000
 const MAX_TRIAL_IP_ENTRIES = 10_000
-const SCANNER_UA_RE = /x402scan|pay\/|solana-pay|bazaar|coinbase|cdp-|scanner|checkdiscovery|discoverability/i
+const SCANNER_UA_RE = /x402scan|pay\/|solana-pay|bazaar|coinbase|cdp-|scanner|checkdiscovery|discoverability|lumiere|paycheck|uptime/i
 export const DEFAULT_TRIAL_ELIGIBLE_PATHS: readonly string[] = Object.freeze([
   '/api/x402/pools/hot',
   '/api/x402/wallets/top-lps',
@@ -124,6 +124,25 @@ function getHeader(
     if (typeof v === 'string' && v.trim().length > 0) return v.trim()
   }
   return undefined
+}
+
+const TRUSTED_FTL_HOSTS = new Set([
+  'ftl.holosol.xyz',
+  'ftl.lping.fun',
+  'liquidityxyz.fun',
+  'www.liquidityxyz.fun',
+])
+
+function resolveRequestOrigin(headers: HeaderMap, fallbackOrigin: string): string {
+  const rawHost = (getHeader(headers, 'x-forwarded-host') ?? getHeader(headers, 'host') ?? '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, '')
+  if (rawHost && TRUSTED_FTL_HOSTS.has(rawHost)) {
+    return `https://${rawHost}`
+  }
+  return fallbackOrigin
 }
 
 function normalizeOrigin(raw: string | undefined): string {
@@ -1244,10 +1263,11 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     stats: MutableEndpointStats,
     reasonPrefix?: string,
     reasonCode = 'payment_required',
+    effectiveOrigin = publicOrigin,
   ): X402HttpResult {
     stats.challengesIssued += 1
     const challenge = buildPaymentRequiredChallenge(spec, {
-      publicOrigin,
+      publicOrigin: effectiveOrigin,
       facilitators,
       error: reasonPrefix
         ? `${reasonPrefix}; PAYMENT-SIGNATURE header, X-Holosol-Session, or HOLOSOL_FLEET_TOKEN required`
@@ -1267,6 +1287,10 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
         accepts: challenge.paymentRequired.accepts,
         extensions: challenge.paymentRequired.extensions,
         wares: getDynamicWares(),
+        feedbackLoop: getFeedbackLoopSnapshot({
+          priceUsd: Number(formatPriceUsd(spec.priceUsdcMicro)),
+          origin: effectiveOrigin,
+        }),
         error: {
           code: reasonCode,
           status: 402,
@@ -1374,7 +1398,8 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     stats.requestsTotal += 1
     stats.lastRequestAt = timestampIso
 
-    const parsedUrl = new URL(input.url, publicOrigin)
+    const reqOrigin = resolveRequestOrigin(input.headers, publicOrigin)
+    const parsedUrl = new URL(input.url, reqOrigin)
     const requestId = crypto.randomUUID()
     const rawPaymentHeader =
       getHeader(input.headers, 'payment-signature') ?? getHeader(input.headers, 'x-payment')
@@ -1388,7 +1413,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
       const cleanSpecPath = spec.path.replace(/\/+$/, '')
       const eligible = trialLimitPerIp > 0 && trialEligiblePaths.has(cleanSpecPath) && !isTrialBlockedByHeaders(input.headers)
       if (!eligible) {
-        return build402Result(spec, stats)
+        return build402Result(spec, stats, undefined, 'payment_required', reqOrigin)
       }
       const parsedTrialBody = parseJsonBody(input.rawBody)
       if (!parsedTrialBody.ok) {
@@ -1400,7 +1425,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
       }
       const hasNonEmptyRestBody = Object.keys(parsedTrialBody.body).length > 0
       if (!input.isMcpToolCall && !hasNonEmptyRestBody) {
-        return build402Result(spec, stats)
+        return build402Result(spec, stats, undefined, 'payment_required', reqOrigin)
       }
       const ipHash = extractClientIpHash(input.headers, input.remoteAddress)
       const trial = reserveTrialCredit(ipHash)
@@ -1410,6 +1435,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
           stats,
           'First-contact 3-call free trial exhausted (24h window)',
           'trial_exhausted',
+          reqOrigin,
         )
       }
       const receipt: X402PaymentReceipt = {
@@ -1507,6 +1533,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
           stats,
           `Invalid Holosol session (${sessionCandidate.reason})`,
           sessionCandidate.reason,
+          reqOrigin,
         )
       }
       const sessionRes = await validateSessionCached(sessionCandidate.token)
@@ -1517,6 +1544,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
           stats,
           `Holosol session rejected (${sessionRes.reason ?? 'invalid_or_unfunded'})`,
           sessionRes.reason ?? 'session_invalid',
+          reqOrigin,
         )
       }
       stats.sessionAccepted += 1
@@ -1559,6 +1587,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
         stats,
         `Invalid x402 payment (${parsedPayment.reason})`,
         parsedPayment.reason,
+        reqOrigin,
       )
     }
 
@@ -1569,13 +1598,13 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     if (settledReplaySet.has(payloadHash) || inFlightPayloadSet.has(payloadHash)) {
       stats.verifyFailed += 1
       facStats.verifyFail += 1
-      return build402Result(spec, stats, 'Payment payload already settled or in flight', 'payment_replay')
+      return build402Result(spec, stats, 'Payment payload already settled or in flight', 'payment_replay', reqOrigin)
     }
 
     inFlightPayloadSet.add(payloadHash)
     try {
       const cleanPath = spec.path.startsWith('/') ? spec.path : `/${spec.path}`
-      const resourceUrl = `${publicOrigin}${cleanPath}`
+      const resourceUrl = `${reqOrigin}${cleanPath}`
       const envelope = buildFacilitatorEnvelope(spec, resourceUrl, facilitator, paymentPayload, amount)
 
       // Step 1: Verify via pinned facilitator
@@ -1584,7 +1613,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
         stats.verifyFailed += 1
         facStats.verifyFail += 1
         const safeReason = sanitizeText(verifyRes.invalidReason ?? 'verification_failed', fleetToken ? [fleetToken] : [])
-        return build402Result(spec, stats, `Payment verification failed (${safeReason})`, safeReason)
+        return build402Result(spec, stats, `Payment verification failed (${safeReason})`, safeReason, reqOrigin)
       }
       stats.verifySucceeded += 1
       facStats.verifyOk += 1
@@ -1602,7 +1631,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
           )
           return {
             ok: false,
-            result: build402Result(spec, stats, `Payment settlement failed (${safeReason})`, safeReason),
+            result: build402Result(spec, stats, `Payment settlement failed (${safeReason})`, safeReason, reqOrigin),
           }
         }
         if (settledReplaySet.has(settleRes.transaction)) {
@@ -1610,7 +1639,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
           facStats.settleFail += 1
           return {
             ok: false,
-            result: build402Result(spec, stats, 'Transaction signature already settled', 'payment_replay'),
+            result: build402Result(spec, stats, 'Transaction signature already settled', 'payment_replay', reqOrigin),
           }
         }
         rememberReplayKey(payloadHash)

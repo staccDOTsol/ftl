@@ -158,7 +158,9 @@ export function wsTransactionLane(l: Lane, wssUrl: string, token?: string) {
   let attempt = 0
   const run = async () => {
     try {
-      const headers: Record<string, string> = {}
+      const headers: Record<string, string> = {
+        'User-Agent': 'ftl-revive/1 (stacc-fleet)',
+      }
       if (token && isHolosolUrl(wssUrl)) {
         headers.Authorization = `Bearer ${token}`
         headers['X-Holosol-App'] = 'ftl'

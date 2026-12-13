@@ -9,7 +9,8 @@ import { FLAG } from '@/theme'
 import { PostItem } from './Posts'
 import { ActivityFeed } from './ActivityFeed.web'
 import { MarketBoard } from './MarketBoard.web'
-import { AppLink, Avatar, Choice, FollowButton, Icon, LiveBadge, Notice, Placeholder, VenueBadge } from './MarketUI.web'
+import { AppLink, Avatar, Choice, FollowButton, Icon, LiveBadge, Notice, Placeholder, VenueBadge, useToast } from './MarketUI.web'
+import { buildFlexText, emitPulseBeacon } from '@/lib/pulse-beacon'
 
 const chains: { value: MarketChain; label: string }[] = [{ value: 'all', label: 'All' }, { value: 'solana', label: 'Solana' }, { value: 'robinhood', label: 'RH' }]
 const sortOptions: { value: MarketSort; label: string }[] = [{ value: 'hot', label: 'Hot' }, { value: 'new', label: 'New' }, { value: 'wallets', label: 'LPs' }]
@@ -136,7 +137,26 @@ export function MarketPulse({ venues = 0 }: { venues?: number }) {
 }
 
 function TokenSpotlight({ token }: { token: TokenSummary }) {
+  const toast = useToast()
+  const live = useLive()
   const label = token.symbol || short(token.address)
+  const slot = live.status?.feedbackLoop?.onchain?.slot ?? null
+  const zapHref = `/zap?mode=liquidity&out=${token.address}&amount=0.1`
+  const shareFlex = async () => {
+    const text = buildFlexText({
+      symbol: label,
+      amountSol: '0.1',
+      slot,
+      url: `${window.location.origin}${zapHref}`,
+    })
+    try {
+      await navigator.clipboard.writeText(text)
+      toast(`FLEX COPIED: ${label}`)
+      emitPulseBeacon({ kind: 'ui_cta', slot })
+    } catch {
+      toast('Copy failed', true)
+    }
+  }
   return <section className="lq-token-spotlight">
     <div className="lq-spotlight-label"><span><i />HOTTEST POOL · PRESELECTED · 0.1 SOL DEFAULT</span><span>SOLANA LIVE LP</span></div>
     <div className="lq-spotlight-content">
@@ -150,7 +170,10 @@ function TokenSpotlight({ token }: { token: TokenSummary }) {
         <span><strong>{token.lpWallets}</strong>LPs</span>
       </div>
       <div className="lq-spotlight-actions">
-        <AppLink href={`/zap?mode=liquidity&out=${token.address}&amount=0.1`} className="lq-button lq-button-primary">ZAP NOW <Icon name="arrow" size={14} /></AppLink>
+        <div className="lq-spotlight-cta-row">
+          <AppLink href={zapHref} className="lq-button lq-button-primary" onClick={() => emitPulseBeacon({ kind: 'ui_cta', slot })}>ZAP NOW <Icon name="arrow" size={14} /></AppLink>
+          <button type="button" className="lq-flex-pill" onClick={() => void shareFlex()} title="Copy shareable live flex card">SHARE FLEX</button>
+        </div>
         <span className="lq-spotlight-disclosure">lp-zap v4 (ETZVHjJs) · 1 bp · 0 custody · fresh blockhash</span>
       </div>
     </div>

@@ -69,10 +69,8 @@ function Workspace() {
         <Icon name="wallet" size={16} /><span><small>{wallet.name ?? 'Wallet'}</small><Address value={wallet.address} chars={6} /></span>
         <span className="lq-disclosure-line"><b>1 bp lp-zap</b> (ETZVHj…AnQ) · Holosol RPC</span>
       </> : <>
-        <Field label="Preview payer" error={state.payer && !isAddress(state.payer) ? 'Invalid base58' : null}>
-          {id => <input id={id} value={state.payer} placeholder="Connect or paste pubkey" spellCheck={false} autoComplete="off" onChange={event => patch({ payer: event.target.value.trim() })} />}
-        </Field>
-        <button type="button" className="lq-button lq-button-primary" onClick={wallet.connect}><Icon name="wallet" size={15} />CONNECT</button>
+        <span className="lq-disclosure-line"><b>lp-zap v4 (ETZVHjJs)</b> · 1 bp · 0 custody · 1-tap browser wallet sign</span>
+        <button type="button" className="lq-button lq-button-primary" onClick={wallet.connect}><Icon name="wallet" size={15} />CONNECT WALLET</button>
       </>}
     </section>
 

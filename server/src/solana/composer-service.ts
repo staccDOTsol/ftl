@@ -312,7 +312,41 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     }
   }
 
+  const BUILTIN_LP_ZAP_IDL = {
+    address: composerProgramId,
+    metadata: {
+      name: 'lp_zap',
+      version: '4.0.0',
+      spec: '0.1.0',
+      description: 'Non-custodial atomic Solana LP & multi-hop instruction composer (1 bp fee).',
+      source: 'shipped',
+    },
+    instructions: [
+      {
+        name: 'compose',
+        discriminator: [0],
+        docs: [
+          'Atomically executes up to 8 CPI steps in one transaction, patching downstream amounts from real observed SPL/Token-2022 balance deltas and charging a 1 bp (0.01%) fee to the fee recipient.',
+        ],
+        accounts: [
+          { name: 'payer', signer: true, writable: true },
+          { name: 'fee_recipient', address: FEE_RECIPIENT.toBase58(), signer: false, writable: false },
+        ],
+        args: [
+          { name: 'steps', type: 'bytes' },
+          { name: 'patches', type: 'bytes' },
+        ],
+      },
+    ],
+    constants: [
+      { name: 'FEE_BPS', type: 'u64', value: String(FEE_BPS) },
+      { name: 'FEE_RECIPIENT', type: 'pubkey', value: FEE_RECIPIENT.toBase58() },
+      { name: 'MAX_STEPS', type: 'u8', value: '8' },
+    ],
+  }
+
   async function fetchIdl(programId: string): Promise<any | null> {
+    if (programId === composerProgramId) return BUILTIN_LP_ZAP_IDL
     const shipped = loadShippedIdl(programId)
     if (shipped) return shipped
     const cached = onchainIdlCache.get(programId)

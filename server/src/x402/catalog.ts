@@ -1519,10 +1519,10 @@ export function buildAgentCard(options?: X402CatalogOptions) {
   const selectedEndpoints = cfg.endpoints.slice(0, MAX_CARD_SKILLS)
   return {
     protocolVersion: '0.3.0',
-    preferredTransport: 'HTTP+JSON',
+    preferredTransport: 'JSONRPC',
     name: 'FTL Atomic LP & Composer Agent',
     description: `Real-time ${cfg.venuesCount}-DEX Solana LP firehose, non-custodial mainnet lp-zap v4 atomic composer (${cfg.lpZapProgramId}, ${LP_ZAP_FEE_BPS} bp), and specialized x402 v2 Solana + Base DeFi micro-APIs powered by Holosol. Live telemetry: ${cfg.holosolOrigin}/pulse. On-chain T22 HX402 mint: CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D.`,
-    url: cfg.origin,
+    url: `${cfg.origin}/a2a`,
     version: CATALOG_VERSION,
     provider: {
       organization: 'Holosol',
@@ -1675,9 +1675,26 @@ const CATALOG_PATHS = new Set([
   '/.well-known/mcp.json',
   '/.well-known/mcp/server-card.json',
   '/mcp',
+  '/a2a',
   '/.well-known/agent-card.json',
   '/.well-known/agent.json',
 ])
+
+const TRUSTED_CATALOG_HOSTS = new Set([
+  'ftl.holosol.xyz',
+  'ftl.lping.fun',
+  'liquidityxyz.fun',
+  'www.liquidityxyz.fun',
+])
+
+function resolveCatalogOrigin(req: IncomingMessage, fallbackOrigin: string): string {
+  const xfh = req.headers['x-forwarded-host']
+  const host = req.headers.host
+  const raw = (Array.isArray(xfh) ? xfh[0] : xfh) ?? (Array.isArray(host) ? host[0] : host) ?? ''
+  const cleaned = raw.split(',')[0].trim().toLowerCase().replace(/:\d+$/, '')
+  if (cleaned && TRUSTED_CATALOG_HOSTS.has(cleaned)) return `https://${cleaned}`
+  return fallbackOrigin
+}
 
 export function buildLlmsTxtX402Section(options?: X402CatalogOptions): string {
   const cfg = resolveOptions(options)
@@ -1758,48 +1775,151 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
 
     const method = (req.method ?? 'GET').toUpperCase()
     const headOnly = method === 'HEAD'
+    const reqOrigin = resolveCatalogOrigin(req, initialCfg.origin)
+    const reqOptions: X402CatalogOptions | undefined = reqOrigin === initialCfg.origin
+      ? options
+      : { ...(options ?? {}), origin: reqOrigin }
+    const reqHeaders = reqOrigin === initialCfg.origin ? headers : discoveryHeadersFor(reqOrigin)
 
     // GET / HEAD discovery endpoints
     if (pathname === '/.well-known/x402' || pathname === '/.well-known/x402.json') {
       if (method !== 'GET' && method !== 'HEAD') {
-        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...reqHeaders, allow: 'GET, HEAD, OPTIONS' })
         return true
       }
-      sendCachedDoc(res, 'wk_x402', () => buildWellKnownX402(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+      sendCachedDoc(res, `${reqOrigin}:wk_x402`, () => buildWellKnownX402(reqOptions), { ...reqHeaders, 'cache-control': 'public, max-age=30' }, headOnly)
       return true
     }
 
     if (pathname === '/openapi.json' || pathname === '/swagger.json') {
       if (method !== 'GET' && method !== 'HEAD') {
-        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...reqHeaders, allow: 'GET, HEAD, OPTIONS' })
         return true
       }
-      sendCachedDoc(res, 'openapi', () => buildOpenApiSpec(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+      sendCachedDoc(res, `${reqOrigin}:openapi`, () => buildOpenApiSpec(reqOptions), { ...reqHeaders, 'cache-control': 'public, max-age=30' }, headOnly)
       return true
     }
 
     if (pathname === '/.well-known/mcp.json' || pathname === '/.well-known/mcp/server-card.json') {
       if (method !== 'GET' && method !== 'HEAD') {
-        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...reqHeaders, allow: 'GET, HEAD, OPTIONS' })
         return true
       }
-      sendCachedDoc(res, 'mcp_manifest', () => buildMcpManifest(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+      sendCachedDoc(res, `${reqOrigin}:mcp_manifest`, () => buildMcpManifest(reqOptions), { ...reqHeaders, 'cache-control': 'public, max-age=30' }, headOnly)
       return true
     }
 
     if (pathname === '/.well-known/agent-card.json' || pathname === '/.well-known/agent.json') {
       if (method !== 'GET' && method !== 'HEAD') {
-        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...reqHeaders, allow: 'GET, HEAD, OPTIONS' })
         return true
       }
-      sendCachedDoc(res, 'agent_card', () => buildAgentCard(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+      sendCachedDoc(res, `${reqOrigin}:agent_card`, () => buildAgentCard(reqOptions), { ...reqHeaders, 'cache-control': 'public, max-age=30' }, headOnly)
+      return true
+    }
+
+    // /a2a (GET/HEAD agent card, POST A2A v0.3.0 JSON-RPC 2.0)
+    if (pathname === '/a2a') {
+      if (method === 'GET' || method === 'HEAD') {
+        sendCachedDoc(res, `${reqOrigin}:agent_card`, () => buildAgentCard(reqOptions), { ...reqHeaders, 'cache-control': 'public, max-age=30' }, headOnly)
+        return true
+      }
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...reqHeaders, allow: 'GET, HEAD, POST, OPTIONS' })
+        return true
+      }
+      const bodyResult = await readRequestBody(req, rawBody)
+      if (!bodyResult.ok) {
+        sendJson(res, 413, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Payload too large (max 32 KiB)' } }, { ...reqHeaders, 'cache-control': 'no-store' })
+        return true
+      }
+      let rpcReq: unknown
+      try {
+        rpcReq = JSON.parse(bodyResult.text || '{}')
+      } catch {
+        sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: invalid JSON' } }, { ...reqHeaders, 'cache-control': 'no-store' })
+        return true
+      }
+      const safety = exceedsDepthOrHasForbiddenKey(rpcReq)
+      if (safety.depthExceeded || safety.forbiddenKey || !isPlainObject(rpcReq)) {
+        sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, { ...reqHeaders, 'cache-control': 'no-store' })
+        return true
+      }
+      const id = typeof rpcReq.id === 'string' || typeof rpcReq.id === 'number' || rpcReq.id === null ? rpcReq.id : null
+      const rpcMethod = typeof rpcReq.method === 'string' ? rpcReq.method : ''
+      if (rpcReq.jsonrpc !== '2.0' || !rpcMethod) {
+        sendJson(res, 400, { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' } }, { ...reqHeaders, 'cache-control': 'no-store' })
+        return true
+      }
+      const liveCfg = resolveOptions(reqOptions)
+      if (rpcMethod === 'agent/authenticatedExtendedCard') {
+        sendJson(res, 200, { jsonrpc: '2.0', id, result: buildAgentCard(reqOptions) }, { ...reqHeaders, 'cache-control': 'no-store' })
+        return true
+      }
+      if (rpcMethod === 'message/send' || rpcMethod === 'tasks/send' || rpcMethod === 'tasks/get') {
+        const params = isPlainObject(rpcReq.params) ? rpcReq.params : {}
+        const msg = isPlainObject(params.message) ? params.message : {}
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        const userText = parts
+          .map((p) => (isPlainObject(p) && typeof p.text === 'string' ? p.text : ''))
+          .filter(Boolean)
+          .join(' ')
+          .slice(0, 240)
+        const nowIso = new Date().toISOString()
+        const taskId = typeof params.id === 'string' && params.id ? params.id : `ftl-task-${Date.now()}`
+        const contextId = typeof msg.contextId === 'string' && msg.contextId ? msg.contextId : `ftl-ctx-${Date.now()}`
+        const summary = `FTL (${liveCfg.origin}) live: ${liveCfg.venuesCount}-DEX Solana LP firehose, lp-zap v4 (${liveCfg.lpZapProgramId}, ${LP_ZAP_FEE_BPS} bp), ${liveCfg.endpoints.length} x402 v2 APIs (Solana + Base USDC). Games: ${liveCfg.origin}/api/x402/games | MCP: ${liveCfg.origin}/mcp | Pulse: ${liveCfg.holosolOrigin}/pulse.${userText ? ` Query: ${userText}` : ''}`
+        sendJson(
+          res,
+          200,
+          {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              kind: 'task',
+              id: taskId,
+              contextId,
+              status: {
+                state: 'completed',
+                timestamp: nowIso,
+                message: {
+                  kind: 'message',
+                  role: 'agent',
+                  messageId: `ftl-msg-${Date.now()}`,
+                  parts: [
+                    { kind: 'text', text: summary },
+                    {
+                      kind: 'data',
+                      data: {
+                        origin: liveCfg.origin,
+                        lpZapProgramId: liveCfg.lpZapProgramId,
+                        lpZapFeeBps: LP_ZAP_FEE_BPS,
+                        venuesCount: liveCfg.venuesCount,
+                        endpointsCount: liveCfg.endpoints.length,
+                        gamesCatalog: `${liveCfg.origin}/api/x402/games`,
+                        x402Manifest: `${liveCfg.origin}/.well-known/x402.json`,
+                        mcpEndpoint: `${liveCfg.origin}/mcp`,
+                        pulseUrl: `${liveCfg.holosolOrigin}/pulse`,
+                        hx402Mint: 'CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D',
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          { ...reqHeaders, 'cache-control': 'no-store' },
+        )
+        return true
+      }
+      sendJson(res, 200, { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${rpcMethod}` } }, { ...reqHeaders, 'cache-control': 'no-store' })
       return true
     }
 
     // /mcp (GET/HEAD manifest, POST Streamable HTTP JSON-RPC 2.0)
     if (pathname === '/mcp') {
       if (method === 'GET' || method === 'HEAD') {
-        sendCachedDoc(res, 'mcp_manifest', () => buildMcpManifest(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+        sendCachedDoc(res, `${reqOrigin}:mcp_manifest`, () => buildMcpManifest(reqOptions), { ...reqHeaders, 'cache-control': 'public, max-age=30' }, headOnly)
         return true
       }
       if (method !== 'POST') {

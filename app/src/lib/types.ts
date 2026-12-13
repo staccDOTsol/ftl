@@ -263,6 +263,15 @@ export interface Status {
   x402TotalCount?: number
   rpcCostUsd?: number
   liveRates?: { uptimeSec?: number; msgsPerHr?: number; eventsPerHr?: number; mibPerHr?: number; filterPrograms?: number }
+  feedbackLoop?: {
+    onchain: { slot: number | null; toroSolNavSol: number | null; hx402Mint: string; programId: string }
+    x402: { origin: string; priceUsd: number; rails: string[]; live402PerHr: number; activeEndpoints: number }
+    ui: { url: string; pulseUrl: string; paritySource: string }
+  }
+  parlay?: {
+    relevant?: { gameId: string; product: string; x402Endpoint: string; expectedValueBps?: number }
+    spotlight?: { gameId: string; product: string; x402Endpoint: string; expectedValueBps?: number }
+  }
   researchStream?: {
     connected: boolean
     trackedMints: number

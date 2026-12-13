@@ -91,16 +91,20 @@ function round2(n: number): number {
 }
 
 function queryLatestSlot(db: DatabaseSync, fallbackSlot?: number | null): number {
-  if (typeof fallbackSlot === 'number' && Number.isFinite(fallbackSlot) && fallbackSlot > 0) {
-    return Math.floor(fallbackSlot)
-  }
+  let dbSlot = 0
   try {
     const row = db.prepare("SELECT MAX(slot) AS s FROM events WHERE chain = 'solana'").get() as { s?: number } | undefined
-    return Number(row?.s ?? 0)
+    dbSlot = Number(row?.s ?? 0)
   } catch {
-    return 0
+    dbSlot = 0
   }
+  const liveSlot = typeof fallbackSlot === 'number' && Number.isFinite(fallbackSlot) && fallbackSlot > 0
+    ? Math.floor(fallbackSlot)
+    : 0
+  return Math.max(liveSlot, dbSlot)
 }
+
+const SOL_MINT_FILTER = 'So11111111111111111111111111111111111111112'
 
 export function queryCopyLpSignals(db: DatabaseSync, windowHours = 24, limit = 10, nowMs = Date.now()): CopyLpRow[] {
   const since = nowMs - clamp(windowHours, 1, 168) * 3600_000
@@ -113,7 +117,13 @@ export function queryCopyLpSignals(db: DatabaseSync, windowHours = 24, limit = 1
         SUM(CASE WHEN e.kind = 'liq_remove' THEN 1 ELSE 0 END) AS remove_count,
         COUNT(DISTINCT e.pool) AS pool_count,
         COUNT(DISTINCT e.token) AS token_count,
-        COALESCE(SUM(CASE WHEN e.kind IN ('pool_init','liq_add') AND e.quote_ui IS NOT NULL THEN e.quote_ui ELSE 0 END), 0) AS inflow_sol,
+        COALESCE(SUM(CASE
+          WHEN e.kind IN ('pool_init','liq_add')
+            AND e.quote_ui IS NOT NULL
+            AND e.quote_ui > 0
+            AND e.quote_ui < 100000
+            AND (e.quote = '${SOL_MINT_FILTER}' OR e.quote IS NULL OR e.quote = '')
+          THEN e.quote_ui ELSE 0 END), 0) AS inflow_sol,
         MAX(e.ts) AS last_ts,
         MAX(e.slot) AS last_slot,
         COALESCE(w.hits, 0) AS hist_hits,
@@ -186,7 +196,13 @@ export function queryFeeSniperPools(db: DatabaseSync, windowHours = 6, limit = 1
         SUM(CASE WHEN e.kind IN ('pool_init','liq_add') THEN 1 ELSE 0 END) AS adds,
         SUM(CASE WHEN e.kind = 'liq_remove' THEN 1 ELSE 0 END) AS removes,
         COUNT(*) AS events,
-        COALESCE(SUM(CASE WHEN e.kind IN ('pool_init','liq_add') AND e.quote_ui IS NOT NULL THEN e.quote_ui ELSE 0 END), 0) AS inflow_sol,
+        COALESCE(SUM(CASE
+          WHEN e.kind IN ('pool_init','liq_add')
+            AND e.quote_ui IS NOT NULL
+            AND e.quote_ui > 0
+            AND e.quote_ui < 100000
+            AND (e.quote = '${SOL_MINT_FILTER}' OR e.quote IS NULL OR e.quote = '')
+          THEN e.quote_ui ELSE 0 END), 0) AS inflow_sol,
         MAX(e.ts) AS last_ts,
         MAX(e.slot) AS last_slot
       FROM events e

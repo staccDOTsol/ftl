@@ -32,7 +32,15 @@ import { validProgram } from './solana/program-observation.ts'
 import type { ProgramUpdate } from '../../shared/programs.ts'
 import { FTL_X402_ENDPOINTS } from './x402/registry.ts'
 import { buildFtlGamesCatalog } from './x402/games.ts'
-import { getWaresHeaders, setLocalRelevantGameSupplier, startWaresRefresher } from './x402/wares.ts'
+import {
+  getDynamicWares,
+  getFeedbackLoopSnapshot,
+  getLivePulseSlot,
+  getWaresHeaders,
+  setLocalFeedbackStateSupplier,
+  setLocalRelevantGameSupplier,
+  startWaresRefresher,
+} from './x402/wares.ts'
 import { createX402Router } from './x402/paywall.ts'
 import { buildLlmsTxtX402Section, createX402CatalogHandler } from './x402/catalog.ts'
 import { createDynamicX402Spawner, dispatchDynamicMcpTool, handleDynamicX402NodeHttp, type DynamicSpawnerDeps } from './x402/dynamic-spawner.ts'
@@ -193,17 +201,123 @@ const handleX402Catalog = createX402CatalogHandler({
   },
 })
 const started = Date.now()
-let gamesCatalogCache: { at: number; value: ReturnType<typeof buildFtlGamesCatalog> } | null = null
-function getCachedGamesCatalog() {
-  const now = Date.now()
-  if (gamesCatalogCache && now - gamesCatalogCache.at < 15_000) return gamesCatalogCache.value
+const TRUSTED_PUBLIC_HOSTS = new Set([
+  'ftl.holosol.xyz',
+  'ftl.lping.fun',
+  'liquidityxyz.fun',
+  'www.liquidityxyz.fun',
+])
+function resolvePublicOrigin(req: http.IncomingMessage): string {
+  const xfh = req.headers['x-forwarded-host']
+  const host = req.headers.host
+  const raw = (Array.isArray(xfh) ? xfh[0] : xfh) ?? (Array.isArray(host) ? host[0] : host) ?? ''
+  const cleaned = raw.split(',')[0].trim().toLowerCase().replace(/:\d+$/, '')
+  if (cleaned && TRUSTED_PUBLIC_HOSTS.has(cleaned)) return `https://${cleaned}`
+  return 'https://ftl.holosol.xyz'
+}
+
+let liveRpcSlot = 0
+async function refreshLiveRpcSlot(): Promise<void> {
+  if (!config.solanaQuoteRpc || process.env.FTL_DISABLE_X402SCAN_PING === '1') return
+  try {
+    const r = await solanaRpcFetch(config.solanaQuoteRpc, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'user-agent': 'ftl-revive/1 (stacc-fleet)' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot', params: [{ commitment: 'confirmed' }] }),
+      signal: AbortSignal.timeout(4_000),
+    })
+    if (!r.ok) return
+    const j = await r.json() as { result?: unknown }
+    if (typeof j.result === 'number' && Number.isFinite(j.result) && j.result > liveRpcSlot) {
+      liveRpcSlot = Math.floor(j.result)
+    }
+  } catch {}
+}
+if (process.env.FTL_DISABLE_X402SCAN_PING !== '1') {
+  void refreshLiveRpcSlot()
+  const slotTimer = setInterval(() => { void refreshLiveRpcSlot() }, 15_000)
+  slotTimer.unref()
+}
+
+function getBestLiveSlot(): number {
   const sol = laneStatus().find(l => l.lane === 'geyser-primary' && l.chain === 'solana')
+  const laneSlot = typeof sol?.lastSlot === 'number' && sol.lastSlot > 0 ? sol.lastSlot : 0
+  return Math.max(liveRpcSlot, getLivePulseSlot(), laneSlot)
+}
+
+const gamesJsonCache = new Map<string, { at: number; json: string }>()
+const ogSvgCache = new Map<string, { at: number; svg: string }>()
+const statusJsonCache = new Map<string, { at: number; json: string }>()
+let statsJsonCache: { at: number; json: string } | null = null
+
+function getCachedGamesJson(origin = 'https://ftl.holosol.xyz'): string {
+  const now = Date.now()
+  const hit = gamesJsonCache.get(origin)
+  if (hit && now - hit.at < 15_000) return hit.json
+  const payload = {
+    ...getCachedGamesCatalog(origin),
+    feedbackLoop: getFeedbackLoopSnapshot({ priceUsd: 0.0005, origin }),
+  }
+  const json = JSON.stringify(payload)
+  gamesJsonCache.set(origin, { at: now, json })
+  return json
+}
+
+function getCachedStatusJson(origin = 'https://ftl.holosol.xyz'): string {
+  const now = Date.now()
+  const hit = statusJsonCache.get(origin)
+  if (hit && now - hit.at < 5_000) return hit.json
+  const s = status()
+  const dynamicCount = x402Spawner.listRecords().length
+  const wares = getDynamicWares('ftl')
+  const json = JSON.stringify({
+    ...s,
+    dropped: counters.dropped(),
+    liveRates: buildLiveRates(s),
+    venuesCount: solanaProgramIds.length,
+    x402DynamicCount: dynamicCount,
+    x402TotalCount: FTL_X402_ENDPOINTS.length + dynamicCount,
+    rpcCostUsd: 0,
+    feedbackLoop: getFeedbackLoopSnapshot({ priceUsd: 0.0005, origin }),
+    parlay: wares.parlay,
+  })
+  statusJsonCache.set(origin, { at: now, json })
+  return json
+}
+
+function getCachedOgSvg(origin = 'https://ftl.holosol.xyz'): string {
+  const now = Date.now()
+  const hit = ogSvgCache.get(origin)
+  if (hit && now - hit.at < 15_000) return hit.svg
+  const svg = renderOgSvg(origin)
+  ogSvgCache.set(origin, { at: now, svg })
+  return svg
+}
+
+function getCachedStatsJson(): string {
+  const now = Date.now()
+  if (statsJsonCache && now - statsJsonCache.at < 5_000) return statsJsonCache.json
+  const json = JSON.stringify({
+    ...x402Router.paywall.getStats(),
+    staticEndpoints: FTL_X402_ENDPOINTS.length,
+    discoveredEndpoints: x402Spawner.listRecords().length,
+  })
+  statsJsonCache = { at: now, json }
+  return json
+}
+
+const gamesCatalogCache = new Map<string, { at: number; value: ReturnType<typeof buildFtlGamesCatalog> }>()
+function getCachedGamesCatalog(origin = 'https://ftl.holosol.xyz') {
+  const now = Date.now()
+  const hit = gamesCatalogCache.get(origin)
+  if (hit && now - hit.at < 15_000) return hit.value
   const value = buildFtlGamesCatalog({
     db,
-    lastSlot: () => (typeof sol?.lastSlot === 'number' ? sol.lastSlot : null),
+    origin,
+    lastSlot: () => getBestLiveSlot() || null,
     composerProgramId: config.lpZapProgramId,
   })
-  gamesCatalogCache = { at: now, value }
+  gamesCatalogCache.set(origin, { at: now, value })
   return value
 }
 setLocalRelevantGameSupplier(() => {
@@ -223,6 +337,91 @@ setLocalRelevantGameSupplier(() => {
     }
   } catch { return null }
 })
+setLocalFeedbackStateSupplier(() => {
+  const uptimeHr = Math.max(1 / 3600, (Date.now() - started) / 3_600_000)
+  const totals = x402Router.paywall.getStats().totals
+  let slot: number | null = getBestLiveSlot() || null
+  if (!slot) {
+    try {
+      const cat = getCachedGamesCatalog()
+      if (typeof cat.slotOrBlock === 'number' && cat.slotOrBlock > 0) slot = cat.slotOrBlock
+    } catch {}
+  }
+  return {
+    slot,
+    live402PerHr: Math.round((totals.challengesIssued ?? 0) / uptimeHr),
+    activeEndpoints: FTL_X402_ENDPOINTS.length + x402Spawner.listRecords().length,
+    programId: config.lpZapProgramId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ',
+    origin: 'https://ftl.holosol.xyz',
+  }
+})
+
+function escSvg(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function renderOgSvg(origin = 'https://ftl.holosol.xyz'): string {
+  const s = status()
+  const rates = buildLiveRates(s)
+  const loop = getFeedbackLoopSnapshot({ priceUsd: 0.0005, origin })
+  const dynamicCount = x402Spawner.listRecords().length
+  let topLabel = 'LIVE SOLANA LP'
+  let topScore = ''
+  try {
+    const top = hot(new URLSearchParams({ chain: 'solana', hours: '1', limit: '3' }))
+      .find(t => t.fundedPools > 0 && !t.flags.includes('honeypot_fee'))
+    if (top) {
+      topLabel = (top.symbol || `${top.address.slice(0, 6)}...${top.address.slice(-4)}`).slice(0, 18)
+      topScore = `SCORE ${Math.round(top.score).toLocaleString()} · ${top.fundedPools} POOLS · ${top.lpWallets} LPs`
+    }
+  } catch {}
+  const perHr = Math.max(rates.msgsPerHr, rates.eventsPerHr)
+  const hrText = perHr >= 1_000_000
+    ? `${(perHr / 1_000_000).toFixed(1)}M/HR`
+    : perHr >= 1_000
+      ? `${Math.round(perHr / 1_000)}k/HR`
+      : perHr > 0
+        ? `${perHr}/HR`
+        : `${s.eventsStored.toLocaleString()} EVTS`
+  const slotText = loop.onchain.slot ? `SLOT #${loop.onchain.slot.toLocaleString()}` : 'MAINNET LIVE'
+  const navText = loop.onchain.toroSolNavSol ? `toroSOL ${loop.onchain.toroSolNavSol.toFixed(4)} SOL` : 'HOLOSOL 3-WAY SYNC'
+  const hostLabel = origin.replace(/^https?:\/\//, '')
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090c12"/>
+      <stop offset="60%" stop-color="#0d1520"/>
+      <stop offset="100%" stop-color="#091a16"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#54f3b8"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect x="0" y="0" width="1200" height="6" fill="url(#accent)"/>
+  <rect x="44" y="44" width="1112" height="542" rx="20" fill="#0e131b" stroke="#223247" stroke-width="2"/>
+  <text x="84" y="106" fill="#54f3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="22" font-weight="700" letter-spacing="2">FTL · HOLOSOL · LIVE SOLANA LP FIREHOSE</text>
+  <text x="1116" y="106" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20">${escSvg(slotText)}</text>
+  <text x="84" y="218" fill="#f8fafc" font-family="system-ui,-apple-system,sans-serif" font-size="78" font-weight="800" letter-spacing="-2">${escSvg(topLabel)}</text>
+  <text x="84" y="264" fill="#54f3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="24" font-weight="600">${escSvg(topScore || '37 SOLANA DEXs · 1-TX ATOMIC LP-ZAP · 1 BP')}</text>
+  <rect x="84" y="308" width="242" height="118" rx="14" fill="#131c27" stroke="#1e3a34" stroke-width="2"/>
+  <text x="108" y="346" fill="#94a3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16">DEX COVERAGE</text>
+  <text x="108" y="400" fill="#54f3b8" font-family="system-ui,-apple-system,sans-serif" font-size="44" font-weight="800">${solanaProgramIds.length} DEXs</text>
+  <rect x="346" y="308" width="256" height="118" rx="14" fill="#131c27" stroke="#263248" stroke-width="2"/>
+  <text x="370" y="346" fill="#94a3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16">FIREHOSE VELOCITY</text>
+  <text x="370" y="400" fill="#f8fafc" font-family="system-ui,-apple-system,sans-serif" font-size="42" font-weight="800">${escSvg(hrText)}</text>
+  <rect x="622" y="308" width="268" height="118" rx="14" fill="#131c27" stroke="#31244d" stroke-width="2"/>
+  <text x="646" y="346" fill="#94a3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16">x402 v2 APIS</text>
+  <text x="646" y="400" fill="#c4b5fd" font-family="system-ui,-apple-system,sans-serif" font-size="44" font-weight="800">${dynamicCount}+ LIVE</text>
+  <rect x="910" y="308" width="206" height="118" rx="14" fill="#131c27" stroke="#42361c" stroke-width="2"/>
+  <text x="934" y="346" fill="#94a3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16">COMPOSER FEE</text>
+  <text x="934" y="400" fill="#fbbf24" font-family="system-ui,-apple-system,sans-serif" font-size="44" font-weight="800">1 BP</text>
+  <text x="84" y="492" fill="#e2e8f0" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="21">lp-zap v4 (ETZVHjJs) · Base + Solana USDC x402 v2 · ${escSvg(navText)}</text>
+  <text x="84" y="544" fill="#54f3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20">${escSvg(hostLabel)}/zap   ·   holosol.xyz/pulse   ·   HX402 CbVwNM5W</text>
+</svg>`
+}
 let programStatusCache: { at: number; value: ProgramBackfillStatus } | null = null
 
 const eventSelect = `SELECT e.*, t.symbol AS t_symbol, t.name AS t_name, t.image AS t_image, t.decimals AS t_decimals
@@ -253,7 +452,7 @@ function buildLiveRates(s: Status) {
   }
 }
 
-function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>): string {
+function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>, origin = 'https://ftl.holosol.xyz'): string {
   const lpZap = config.lpZapProgramId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
   return [
     '# FTL (Powered by Holosol)',
@@ -261,8 +460,10 @@ function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>):
     '> Real-time 37-DEX Solana LP firehose, atomic lp-zap v4 Composer, and greedy on-chain program researcher running live on Holosol RPC at $0 incremental RPC cost.',
     '',
     '## Live URLs',
-    '- App: https://ftl.holosol.xyz (mirror: https://ftl.lping.fun)',
-    '- Atomic Composer UI: https://ftl.holosol.xyz/composer',
+    `- App: ${origin} (primary: https://ftl.holosol.xyz, mirror: https://ftl.lping.fun)`,
+    `- Atomic Composer UI: ${origin}/composer`,
+    `- A2A Endpoint: ${origin}/a2a`,
+    `- Live OG Card: ${origin}/og.svg`,
     '- Live Telemetry & Outside-Payer Pulse: https://holosol.xyz/pulse',
     '- On-Chain Token-2022 x402 Mint (HX402): CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D (https://holosol.xyz/api/x402/t22/CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D)',
     '- RPC Infrastructure: https://holosol.xyz (x402 SuperRPC, Official MCP xyz.holosol/superrpc)',
@@ -294,6 +495,7 @@ function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>):
     '- GET / with Accept: application/json returns structured JSON discovery + liveRates.',
     '',
     buildLlmsTxtX402Section({
+      origin,
       endpoints: FTL_X402_ENDPOINTS,
       getDynamicEntries: () => x402Spawner.getCatalogEntries(),
       lpZapProgramId: config.lpZapProgramId,
@@ -500,15 +702,26 @@ export function startApi(port: number) {
     try {
       if (await handleX402Catalog(req, res, url, body)) return
       if (await handleDynamicX402NodeHttp(req, res, url, body, x402DynamicDeps)) return
+      const reqOrigin = resolvePublicOrigin(req)
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/og.svg') {
+        const svg = getCachedOgSvg(reqOrigin)
+        res.writeHead(200, {
+          'content-type': 'image/svg+xml; charset=utf-8',
+          'cache-control': 'public, max-age=15, stale-while-revalidate=30',
+          'x-content-type-options': 'nosniff',
+          'access-control-allow-origin': '*',
+        }).end(req.method === 'HEAD' ? '' : svg)
+        return
+      }
       if (url.pathname === '/api/x402/games') {
         if (req.method === 'GET' || req.method === 'HEAD') {
-          const payload = getCachedGamesCatalog()
+          const jsonText = getCachedGamesJson(reqOrigin)
           res.writeHead(200, {
             'content-type': 'application/json; charset=utf-8',
-            'cache-control': 'no-store',
+            'cache-control': 'public, max-age=15, stale-while-revalidate=30',
             'access-control-allow-origin': '*',
             ...getWaresHeaders(),
-          }).end(req.method === 'HEAD' ? '' : JSON.stringify(payload))
+          }).end(req.method === 'HEAD' ? '' : jsonText)
           return
         }
         res.writeHead(405, {
@@ -530,11 +743,13 @@ export function startApi(port: number) {
             .end(JSON.stringify({ error: 'Method not allowed; use GET /api/x402/stats.' }))
           return
         }
-        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...getWaresHeaders() }).end(req.method === 'HEAD' ? '' : JSON.stringify({
-          ...x402Router.paywall.getStats(),
-          staticEndpoints: FTL_X402_ENDPOINTS.length,
-          discoveredEndpoints: x402Spawner.listRecords().length,
-        }))
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=5, stale-while-revalidate=15', ...getWaresHeaders() })
+          .end(req.method === 'HEAD' ? '' : getCachedStatsJson())
+        return
+      }
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/status') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=5, stale-while-revalidate=15' })
+          .end(req.method === 'HEAD' ? '' : getCachedStatusJson(reqOrigin))
         return
       }
       const x402Spec = x402Router.match(url.pathname)
@@ -570,7 +785,7 @@ export function startApi(port: number) {
         if (url.pathname === '/llms.txt') {
           const s = status()
           res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', ...discoveryHeaders })
-            .end(renderLlmsTxt(s, buildLiveRates(s)))
+            .end(renderLlmsTxt(s, buildLiveRates(s), reqOrigin))
           return
         }
         if (url.pathname === '/') {
@@ -578,7 +793,7 @@ export function startApi(port: number) {
           if (!accept.includes('text/html') && (accept.includes('text/markdown') || accept.includes('text/plain'))) {
             const s = status()
             res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', ...discoveryHeaders })
-              .end(renderLlmsTxt(s, buildLiveRates(s)))
+              .end(renderLlmsTxt(s, buildLiveRates(s), reqOrigin))
             return
           }
           if (!accept.includes('text/html') && accept.includes('application/json')) {
@@ -587,7 +802,7 @@ export function startApi(port: number) {
             res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...discoveryHeaders }).end(JSON.stringify({
               name: 'FTL',
               poweredBy: 'https://holosol.xyz',
-              urls: { app: 'https://ftl.holosol.xyz', mirror: 'https://ftl.lping.fun', composer: 'https://ftl.holosol.xyz/composer', llmsTxt: 'https://ftl.holosol.xyz/llms.txt' },
+              urls: { app: reqOrigin, mirror: reqOrigin === 'https://ftl.lping.fun' ? 'https://ftl.holosol.xyz' : 'https://ftl.lping.fun', composer: `${reqOrigin}/composer`, a2a: `${reqOrigin}/a2a`, ogImage: `${reqOrigin}/og.svg`, llmsTxt: `${reqOrigin}/llms.txt` },
               lpZap: { programId: config.lpZapProgramId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ', feeBps: 1 },
               venuesCount: solanaProgramIds.length,
               liveRates,
@@ -615,14 +830,17 @@ export function startApi(port: number) {
         if (b === 'status') {
           const s = status()
           const dynamicCount = x402Spawner.listRecords().length
+          const wares = getDynamicWares('ftl')
           out = {
             ...s,
             dropped: counters.dropped(),
             liveRates: buildLiveRates(s),
             venuesCount: solanaProgramIds.length,
             x402DynamicCount: dynamicCount,
-            x402TotalCount: 17 + dynamicCount,
+            x402TotalCount: FTL_X402_ENDPOINTS.length + dynamicCount,
             rpcCostUsd: 0,
+            feedbackLoop: getFeedbackLoopSnapshot({ priceUsd: 0.0005, origin: reqOrigin }),
+            parlay: wares.parlay,
           }
         }
         else if (b === 'venues' && c === 'solana' && !d) {
@@ -790,7 +1008,7 @@ export function startApi(port: number) {
   t3.unref()
   server.on('close', () => { clearInterval(t1); clearInterval(t2); clearInterval(t3) })
 
-  server.listen(port, '0.0.0.0', () => console.log(`[api] listening on :${port}`))
+  server.listen(port, '0.0.0.0', 4096, () => console.log(`[api] listening on :${port}`))
   if (port !== 0) {
     startResearch()
     if (process.env.FTL_DISABLE_STARTUP_SWEEP !== '1') {

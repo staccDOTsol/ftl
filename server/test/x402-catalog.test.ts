@@ -384,7 +384,7 @@ describe('FTL x402 catalog, OpenAPI 3.1 (pay v0.30.0), MCP, and Agent Card', () 
     assert.equal(rCardAlias.status, 200)
     const card = await rCard.json() as any
     assert.deepEqual(card, await rCardAlias.json())
-    assert.equal(card.url, 'https://ftl.holosol.xyz')
+    assert.equal(card.url, 'https://ftl.holosol.xyz/a2a')
     assert.equal(card.skills.length, 15)
 
     // 4. /.well-known/mcp.json and GET /mcp parity
