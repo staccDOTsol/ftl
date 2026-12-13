@@ -205,3 +205,31 @@ test('POST /api/composer/tx/batch rejects self-composition of lp-zap program wit
     assert.equal(j.error, 'Self-composition of lp-zap program is disallowed')
   }
 })
+
+test('Composer POST routes reject JSON null body and malformed nested batch fields with HTTP 400', async () => {
+  for (const route of ['/intent', '/yolo', '/tx/batch', '/tx/build']) {
+    const r = await fetch(`${base}${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: 'null',
+    })
+    assert.equal(r.status, 400, `expected 400 for null body on ${route}`)
+  }
+
+  const badPayloads = [
+    { payer: PAYER, computeUnitLimit: -1, instructions: [{ programId: 'native', instruction: 'memo', args: { message: 'ok' } }] },
+    { payer: PAYER, instructions: [{ programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', instruction: 'memo', keys: [{ pubkey: 'invalid' }] }] },
+    { payer: PAYER, instructions: [{ programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', instruction: 'memo', keys: [null] }] },
+    { payer: PAYER, instructions: [{ programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', instruction: 'memo', accounts: 'not-an-object' }] },
+    { payer: PAYER, instructions: [{ programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', instruction: 'memo', data: 12345 }] },
+    { payer: PAYER, instructions: [{ programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', instruction: 'memo', dataBase64: '!!!not-base64!!!' }] },
+  ]
+  for (const payload of badPayloads) {
+    const r = await fetch(`${base}/tx/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    assert.equal(r.status, 400, `expected 400 for malformed payload ${JSON.stringify(payload)}`)
+  }
+})

@@ -262,7 +262,7 @@ async function flush() {
     }
   } finally { flushing = false }
 }
-setInterval(() => void flush(), 1000).unref()
+setInterval(() => { flush().catch(() => {}) }, 1000).unref()
 
 // launches name themselves from their args; their image comes from the metadata uri
 const uriQueue: { chain: Chain; token: string; uri: string }[] = []

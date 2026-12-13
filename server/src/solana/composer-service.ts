@@ -51,6 +51,7 @@ export interface ComposerServiceOptions {
   composerProgramId?: string
   router?: ComposerRouterBridge
   hotTokens?: (limit: number) => TokenSummary[]
+  onLearn?: (learned: any) => void
 }
 
 const VENUE_IDL_FILE: Record<string, string> = {
@@ -481,7 +482,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
       })
     }
 
-    return {
+    const learned = {
       address: programId,
       recognizedAs: recognizedPrograms[programId] ?? null,
       program: programMeta,
@@ -501,16 +502,35 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
       },
       howToUse: 'Greedy on-chain research: parallel IDL inflate, ProgramData inspection, live tx sampling, CPI graph, and atomic lp-zap recipes via Holosol RPC.',
     }
+    try { options.onLearn?.(learned) } catch {}
+    return learned
   }
 
   function buildStepInstruction(payer: PublicKey, step: Record<string, any>, idl?: any): TransactionInstruction {
+    if (!isObj(step)) throw new Error('Instruction step must be an object')
     const programId = String(step.programId ?? '')
     const instruction = String(step.instruction ?? '')
+    if (step.args !== undefined && !isObj(step.args)) throw new Error('step.args must be an object')
     const args = isObj(step.args) ? step.args : {}
+    if (step.accounts !== undefined && !isObj(step.accounts)) throw new Error('step.accounts must be an object')
+    if (step.keys !== undefined && !Array.isArray(step.keys)) throw new Error('step.keys must be an array')
+    if (step.extraAccounts !== undefined && !Array.isArray(step.extraAccounts)) throw new Error('step.extraAccounts must be an array')
+    if (step.data !== undefined && typeof step.data !== 'string') throw new Error('step.data must be a string')
+    if (step.dataBase64 !== undefined) {
+      if (typeof step.dataBase64 !== 'string' || step.dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(step.dataBase64)) {
+        throw new Error('step.dataBase64 must be valid base64')
+      }
+    }
+    if (step.argsHex !== undefined && (typeof step.argsHex !== 'string' || !/^([0-9a-f]{2})*$/i.test(step.argsHex))) {
+      throw new Error('step.argsHex must be even-length hex')
+    }
     if (programId === 'native') return buildNativeInstruction(payer, instruction, args)
     if (!validPublicKey(programId)) throw new Error('Invalid programId')
     const pid = new PublicKey(programId)
     const accountsMap = isObj(step.accounts) ? step.accounts : {}
+    for (const [k, v] of Object.entries(accountsMap)) {
+      if (typeof v !== 'string' || !validPublicKey(v)) throw new Error(`Invalid account pubkey for ${k}`)
+    }
     const idlIx = (idl?.instructions ?? []).find((x: any) => x.name === instruction)
     const keys: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] = []
     if (idlIx) {
@@ -521,22 +541,39 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
       }
     } else {
       for (const [, addr] of Object.entries(accountsMap)) {
-        if (typeof addr === 'string' && validPublicKey(addr)) {
-          keys.push({ pubkey: new PublicKey(addr), isSigner: addr === payer.toBase58(), isWritable: true })
-        }
+        keys.push({ pubkey: new PublicKey(addr as string), isSigner: addr === payer.toBase58(), isWritable: true })
       }
     }
-    if (Array.isArray(step.extraAccounts)) {
-      for (const extra of step.extraAccounts) {
-        if (isObj(extra) && typeof extra.pubkey === 'string' && validPublicKey(extra.pubkey)) {
-          keys.push({ pubkey: new PublicKey(extra.pubkey), isSigner: extra.signer === true, isWritable: extra.writable === true })
+    for (const list of [step.keys, step.extraAccounts]) {
+      if (!Array.isArray(list)) continue
+      for (const extra of list) {
+        if (!isObj(extra) || typeof extra.pubkey !== 'string' || !validPublicKey(extra.pubkey)) {
+          throw new Error('Every account meta in keys/extraAccounts must have a valid base58 pubkey')
         }
+        keys.push({
+          pubkey: new PublicKey(extra.pubkey),
+          isSigner: extra.signer === true || extra.isSigner === true,
+          isWritable: extra.writable === true || extra.isWritable === true,
+        })
       }
+    }
+    if (typeof step.dataBase64 === 'string') {
+      return new TransactionInstruction({ programId: pid, keys, data: Buffer.from(step.dataBase64, 'base64') })
+    }
+    if (typeof step.data === 'string') {
+      return new TransactionInstruction({ programId: pid, keys, data: Buffer.from(step.data, 'utf8') })
     }
     const disc = Array.isArray(idlIx?.discriminator) ? Buffer.from(idlIx.discriminator) : anchorDisc(instruction)
-    const argsBytes = typeof step.argsHex === 'string' && /^([0-9a-f]{2})*$/i.test(step.argsHex)
-      ? Buffer.from(step.argsHex, 'hex') : Buffer.alloc(0)
+    const argsBytes = typeof step.argsHex === 'string' ? Buffer.from(step.argsHex, 'hex') : Buffer.alloc(0)
     return new TransactionInstruction({ programId: pid, keys, data: Buffer.concat([disc, argsBytes]) })
+  }
+
+  function parseComputeUnitLimit(raw: unknown, fallback: number): number {
+    if (raw === undefined || raw === null) return fallback
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 1_400_000) {
+      throw new Error('computeUnitLimit must be an integer between 1 and 1400000')
+    }
+    return raw
   }
 
   async function buildAtomicWrapPlan(payer: PublicKey, lamports: bigint, atomicViaLpZap: boolean) {
@@ -822,7 +859,11 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
 
       if (req.method === 'POST') {
         let body: Record<string, any>
-        try { body = JSON.parse(rawBody || '{}') } catch { reply(res, 400, { error: 'Invalid JSON body' }); return true }
+        try {
+          const parsed = JSON.parse(rawBody || '{}')
+          if (!isObj(parsed)) { reply(res, 400, { error: 'Invalid JSON body' }); return true }
+          body = parsed
+        } catch { reply(res, 400, { error: 'Invalid JSON body' }); return true }
 
         if (subPath === '/research') {
           const target = typeof body.programId === 'string' ? body.programId.trim() : typeof body.target === 'string' ? body.target.trim() : ''
@@ -872,12 +913,16 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         if (subPath === '/tx/build' || subPath === '/diagnose') {
           const payerStr = typeof body.payer === 'string' ? body.payer.trim() : ''
           if (!validPublicKey(payerStr)) { reply(res, 400, { error: 'payer must be a valid base58 public key' }); return true }
+          let cu: number
+          try { cu = parseComputeUnitLimit(body.computeUnitLimit ?? body.options?.computeUnitLimit, 400_000) }
+          catch (err) { reply(res, 400, { error: err instanceof Error ? err.message : 'Invalid computeUnitLimit' }); return true }
           const payer = new PublicKey(payerStr)
           const idl = isObj(body.idl) ? body.idl : typeof body.programId === 'string' && validPublicKey(body.programId) ? await fetchIdl(body.programId) : null
-          const ix = buildStepInstruction(payer, body, idl)
+          let ix: TransactionInstruction
+          try { ix = buildStepInstruction(payer, body, idl) }
+          catch (err) { reply(res, 400, { error: err instanceof Error ? err.message : 'Invalid instruction' }); return true }
           const fresh = await getFreshBlockhash()
-          const cu = Number(body.options?.computeUnitLimit ?? 400_000)
-          const built = encodeUnsignedV0(payer, fresh.blockhash, [ix], Number.isFinite(cu) && cu > 0 ? Math.min(cu, 1_400_000) : 400_000)
+          const built = encodeUnsignedV0(payer, fresh.blockhash, [ix], cu)
           const shouldSim = body.options?.simulate !== false
           const simulation = shouldSim ? await simulateTx(built.base64) : undefined
           const resolvedAccounts = ix.keys.map((k, i) => ({ name: `acct_${i}`, pubkey: k.pubkey.toBase58(), signer: k.isSigner, writable: k.isWritable }))
@@ -925,6 +970,9 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
             }
           }
           const useCompose = isObj(body.compose) || body.compose === true
+          let cu: number
+          try { cu = parseComputeUnitLimit(body.computeUnitLimit ?? body.options?.computeUnitLimit, useCompose ? 1_000_000 : 600_000) }
+          catch (err) { reply(res, 400, { error: err instanceof Error ? err.message : 'Invalid computeUnitLimit' }); return true }
           let finalIxs: TransactionInstruction[]
           try {
             finalIxs = useCompose
@@ -934,7 +982,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
             reply(res, 400, { error: err instanceof Error ? err.message : 'Invalid compose payload' }); return true
           }
           const fresh = await getFreshBlockhash()
-          const built = encodeUnsignedV0(payer, fresh.blockhash, finalIxs, useCompose ? 1_000_000 : 600_000)
+          const built = encodeUnsignedV0(payer, fresh.blockhash, finalIxs, cu)
           const simulation = body.options?.simulate !== false ? await simulateTx(built.base64) : undefined
           reply(res, 200, {
             transaction: built.base64,

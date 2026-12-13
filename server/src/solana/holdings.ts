@@ -49,6 +49,17 @@ type Options = {
 }
 
 class RequestError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status } }
+class OversizedResponseError extends Error {}
+const NATIVE_PROGRAM_OWNERS = new Set([
+  '11111111111111111111111111111111',
+  TOKEN_PROGRAM,
+  TOKEN_2022_PROGRAM,
+  'ComputeBudget111111111111111111111111111111',
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+  'BPFLoaderUpgradeab1e11111111111111111111111',
+  'Vote111111111111111111111111111111111111111',
+  'Stake11111111111111111111111111111111111111',
+])
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 const integer = (v: unknown): v is string => typeof v === 'string' && /^(0|[1-9][0-9]{0,38})$/.test(v)
 function address(v: unknown): string { if (!validPublicKey(v)) throw new RequestError(400, 'Invalid Solana address'); return v as string }
@@ -172,18 +183,24 @@ export function createSolanaHoldingsHandler(options: Options) {
     const reader = r.body?.getReader()
     if (!reader) throw new RequestError(502, 'Solana RPC returned an empty response')
     const chunks: Uint8Array[] = []; let size = 0
-    try { while (true) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > MAX_RESPONSE) { await reader.cancel(); throw new Error() } chunks.push(value) } } catch { throw new RequestError(502, 'Solana RPC returned an invalid response') }
+    try { while (true) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > MAX_RESPONSE) { await reader.cancel(); throw new OversizedResponseError() } chunks.push(value) } } catch (e) { if (e instanceof OversizedResponseError) throw e; throw new RequestError(502, 'Solana RPC returned an invalid response') }
     let data: any
     try { data = JSON.parse(Buffer.concat(chunks, size).toString()) } catch { throw new RequestError(502, 'Solana RPC returned invalid JSON') }
     if (!object(data) || data.jsonrpc !== '2.0' || data.error || !('result' in data)) throw new RequestError(502, 'Solana RPC request failed; retry shortly')
     return data.result
   }
   async function holdings(owner: string): Promise<Holdings> {
+    const isNativeProgram = NATIVE_PROGRAM_OWNERS.has(owner)
+    const tokenAccountsSafe = (programId: string) => isNativeProgram
+      ? Promise.resolve({ value: [] })
+      : rpc('getTokenAccountsByOwner', [owner, { programId }, { encoding: 'jsonParsed', commitment: 'confirmed' }])
+          .catch(e => { if (e instanceof OversizedResponseError) return { value: [] }; throw e })
     const [balance, token, token2022, positionsResult] = await Promise.all([
       rpc('getBalance', [owner, { commitment: 'confirmed' }]),
-      rpc('getTokenAccountsByOwner', [owner, { programId: TOKEN_PROGRAM }, { encoding: 'jsonParsed', commitment: 'confirmed' }]),
-      rpc('getTokenAccountsByOwner', [owner, { programId: TOKEN_2022_PROGRAM }, { encoding: 'jsonParsed', commitment: 'confirmed' }]),
-      options.positions ? Promise.resolve().then(() => options.positions!(owner)).then(data => ({ ok: true as const, data }))
+      tokenAccountsSafe(TOKEN_PROGRAM),
+      tokenAccountsSafe(TOKEN_2022_PROGRAM),
+      isNativeProgram ? Promise.resolve({ ok: true as const, data: { positions: [], errors: [] } })
+        : options.positions ? Promise.resolve().then(() => options.positions!(owner)).then(data => ({ ok: true as const, data }))
         // Router errors are already client-safe (no endpoints); anything else collapses to a fixed message.
         .catch((e: unknown) => ({ ok: false as const, error: object(e) && Number.isInteger(e.status) && typeof e.message === 'string' ? e.message.slice(0, 300) : 'Liquidity positions are temporarily unavailable' })) : Promise.resolve(null),
     ])

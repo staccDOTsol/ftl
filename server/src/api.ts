@@ -1,6 +1,7 @@
 // HTTP + websocket API. Reads are open; writes carry an ed25519 signature.
 
 import http from 'node:http'
+import path from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { db } from './db.ts'
 import { bus, counters, getToken, laneStatus, rowToEvent, rowToPool, rowToToken, rowToWallet, setTokenMeta } from './hub.ts'
@@ -29,6 +30,10 @@ import { getProgram, getProgramIdl, listPrograms, programBus } from './solana/pr
 import { programIds as solanaProgramIds, venueOf as solanaVenueOf } from './solana/programs.ts'
 import { validProgram } from './solana/program-observation.ts'
 import type { ProgramUpdate } from '../../shared/programs.ts'
+import { FTL_X402_ENDPOINTS } from './x402/registry.ts'
+import { createX402Router } from './x402/paywall.ts'
+import { buildLlmsTxtX402Section, createX402CatalogHandler } from './x402/catalog.ts'
+import { createDynamicX402Spawner, dispatchDynamicMcpTool, handleDynamicX402NodeHttp, type DynamicSpawnerDeps } from './x402/dynamic-spawner.ts'
 
 const handleSolanaRouter = createSolanaRouterHandler({ routerUrl: config.solanaRouterUrl,
   rpcUrl: config.solanaRpc, quoteRpcUrl: config.solanaQuoteRpc, selfRouter: config.solanaSelfRouter, composerProgramId: config.lpZapProgramId, fetch: solanaRpcFetch, quoteFetch: solanaRpcFetch })
@@ -55,12 +60,88 @@ const handleTokenMeta = createTokenMetaHandler({ dasUrl: config.solanaDasRpc, rp
   tokenProgram: mint => { try { return (db.prepare('SELECT program_id FROM research_holder_state WHERE mint = ?').get(mint) as any)?.program_id ?? null } catch { return null } },
   learn: (mint, meta, complete) => setTokenMeta('solana', mint, meta, complete),
 } })
+const x402Spawner = createDynamicX402Spawner({
+  persistPath: process.env.FTL_SPAWNED_X402_PATH || path.join(config.dataDir, 'spawned-x402.json'),
+  fallbackPersistPath: path.join(config.dataDir, 'spawned-x402.fallback.json'),
+  composerProgramId: config.lpZapProgramId,
+  rpcUrl: config.solanaQuoteRpc,
+  rpcFetch: solanaRpcFetch,
+})
 const handleComposerService = createComposerServiceHandler({
   rpcUrl: config.solanaQuoteRpc,
   fetch: solanaRpcFetch,
   composerProgramId: config.lpZapProgramId,
   router: handleSolanaRouter,
   hotTokens: limit => hot(new URLSearchParams({ chain: 'solana', limit: String(limit) })),
+  onLearn: learned => {
+    try { x402Spawner.recordDiscovery(learned) } catch {}
+  },
+})
+const x402Services: Record<string, unknown> = {
+  db,
+  rpcUrl: config.solanaQuoteRpc,
+  quoteRpcUrl: config.solanaQuoteRpc,
+  dasUrl: config.solanaDasRpc,
+  fetch: solanaRpcFetch,
+  rpcFetch: solanaRpcFetch,
+  dasFetch: solanaDasFetch,
+  composerProgramId: config.lpZapProgramId,
+  router: handleSolanaRouter,
+  composer: handleComposerService,
+  learnProgram: handleComposerService.learnProgram,
+  fetchIdl: handleComposerService.fetchIdl,
+  positions: handleSolanaRouter.positions,
+  prices,
+  catalog: {
+    token: (mint: string) => getToken('solana', mint),
+    pools: (mint: string, limit: number) => (db.prepare('SELECT * FROM pools WHERE chain = ? AND token = ? ORDER BY funded DESC, created_ts DESC LIMIT ?').all('solana', mint, limit) as any[]).map(rowToPool),
+    hot: (limit: number) => hot(new URLSearchParams({ chain: 'solana', limit: String(limit) })),
+  },
+  hotTokens: (limit: number) => hot(new URLSearchParams({ chain: 'solana', limit: String(limit) })),
+}
+const x402Router = createX402Router(FTL_X402_ENDPOINTS, {
+  fleetToken: config.holosolFleetToken,
+  services: x402Services,
+})
+const x402DynamicDeps: Omit<DynamicSpawnerDeps, 'res'> = {
+  spawner: x402Spawner,
+  paywall: x402Router.paywall,
+  composer: handleComposerService,
+  rpcUrl: config.solanaQuoteRpc,
+  rpcFetch: solanaRpcFetch,
+  composerProgramId: config.lpZapProgramId,
+  getFirehosePrograms: (limit: number) => {
+    try {
+      const rows = db.prepare("SELECT DISTINCT venue FROM events WHERE chain = 'solana' ORDER BY ts DESC LIMIT ?").all(limit) as { venue: string }[]
+      const byVenue = new Map<string, string>()
+      for (const [pid, venue] of solanaVenueOf.entries()) if (!byVenue.has(venue)) byVenue.set(venue, pid)
+      return rows.map(r => byVenue.get(r.venue)).filter((v): v is string => !!v)
+    } catch { return [] }
+  },
+}
+const handleX402Catalog = createX402CatalogHandler({
+  endpoints: FTL_X402_ENDPOINTS,
+  getDynamicEntries: () => x402Spawner.getCatalogEntries(),
+  lpZapProgramId: config.lpZapProgramId,
+  venuesCount: solanaProgramIds.length,
+  executeTool: async ({ endpoint, toolName, args, req }) => {
+    const staticSpec = FTL_X402_ENDPOINTS.find(ep => ep.id === endpoint.id || ep.path === endpoint.path)
+    const result = staticSpec
+      ? await x402Router.paywall.handleRequest(staticSpec, {
+          method: 'POST',
+          url: staticSpec.path,
+          headers: req.headers,
+          rawBody: JSON.stringify(args ?? {}),
+        })
+      : await dispatchDynamicMcpTool(toolName, args ?? {}, req.headers, x402DynamicDeps)
+    if (!result) return null
+    let paymentResponse: Record<string, unknown> | undefined
+    const pr = result.headers['PAYMENT-RESPONSE'] ?? result.headers['payment-response']
+    if (typeof pr === 'string' && pr) {
+      try { paymentResponse = JSON.parse(Buffer.from(pr, 'base64').toString('utf8')) } catch {}
+    }
+    return { status: result.status, body: result.body, ...(paymentResponse ? { paymentResponse } : {}) }
+  },
 })
 const started = Date.now()
 let programStatusCache: { at: number; value: ProgramBackfillStatus } | null = null
@@ -131,6 +212,13 @@ function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>):
     '- GET / with Accept: text/markdown or text/plain returns this manifest.',
     '- GET / with Accept: application/json returns structured JSON discovery + liveRates.',
     '',
+    buildLlmsTxtX402Section({
+      endpoints: FTL_X402_ENDPOINTS,
+      getDynamicEntries: () => x402Spawner.getCatalogEntries(),
+      lpZapProgramId: config.lpZapProgramId,
+      venuesCount: solanaProgramIds.length,
+    }),
+    '',
   ].join('\n')
 }
 
@@ -143,6 +231,21 @@ function status(): Status {
     researchStream: blockTimeUsage(), programBackfill: programStatusCache.value }
 }
 
+function parseLimit(raw: string | null, fallback: number, max: number): number {
+  if (raw === null || raw === '') return fallback
+  if (!/^[0-9]+$/.test(raw)) throw new HttpError(400, 'invalid limit')
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(400, 'invalid limit')
+  return Math.min(n, max)
+}
+
+function parseOptionalNumber(raw: string | null, name: string): number | null {
+  if (raw === null || raw === '') return null
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) throw new HttpError(400, `invalid ${name}`)
+  return n
+}
+
 function feed(q: URLSearchParams) {
   const where: string[] = []
   const args: any[] = []
@@ -151,11 +254,11 @@ function feed(q: URLSearchParams) {
   const kinds = (q.get('kinds') ?? '').split(',').filter(k => KINDS.has(k))
   if (kinds.length) { where.push(`e.kind IN (${kinds.map(() => '?').join(',')})`); args.push(...kinds) }
   if (q.get('flagged') === '1') where.push("e.flags != '[]' AND e.flags != '[\"first_pool\"]'")
-  const minQuote = Number(q.get('minQuote') ?? 0)
+  const minQuote = parseOptionalNumber(q.get('minQuote'), 'minQuote') ?? 0
   if (minQuote > 0) { where.push('e.quote_ui >= ?'); args.push(minQuote) }
-  const before = Number(q.get('before') ?? 0)
+  const before = parseOptionalNumber(q.get('before'), 'before') ?? 0
   if (before) { where.push('e.ts < ?'); args.push(before) }
-  const after = Number(q.get('after') ?? 0)
+  const after = parseOptionalNumber(q.get('after'), 'after') ?? 0
   if (after) { where.push('e.ts > ?'); args.push(after) }
   if (q.get('token')) { where.push('e.token = ?'); args.push(q.get('token')) }
   if (q.get('wallet')) { where.push('e.wallet = ?'); args.push(q.get('wallet')) }
@@ -166,15 +269,16 @@ function feed(q: URLSearchParams) {
       OR (e.chain, e.token) IN (SELECT chain, address FROM follows WHERE user = ? AND kind = 'token'))`)
     args.push(as, as)
   }
-  const limit = Math.min(Number(q.get('limit') ?? 60), 300)
+  const limit = parseLimit(q.get('limit'), 60, 300)
   const sql = `${eventSelect} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY e.ts DESC LIMIT ?`
   return (db.prepare(sql).all(...args, limit) as any[]).map(rowToEvent)
 }
 
 function hot(q: URLSearchParams) {
   const chain = chainOf(q.get('chain'))
-  const hours = Math.min(Number(q.get('hours') ?? 6), 72)
-  const limit = Math.min(Number(q.get('limit') ?? 50), 200)
+  const hoursRaw = parseOptionalNumber(q.get('hours'), 'hours')
+  const hours = Math.min(hoursRaw === null ? 6 : Math.max(1, hoursRaw), 72)
+  const limit = parseLimit(q.get('limit'), 50, 200)
   const sort = q.get('sort') === 'new' ? 'first_pool_ts DESC' : 'score DESC, last_ts DESC'
   const rows = db.prepare(`SELECT t.*, (SELECT COUNT(*) FROM follows f WHERE f.kind = 'token' AND f.chain = t.chain AND f.address = t.address) AS followers
     FROM tokens t WHERE t.last_ts > ? AND t.pools > 0 ${chain ? 'AND t.chain = ?' : ''} AND t.address NOT IN (${QUOTE_LIST})
@@ -306,6 +410,29 @@ export function startApi(port: number) {
     const json = () => { try { return JSON.parse(body || '{}') } catch { throw new HttpError(400, 'bad json') } }
     const viewer = q.get('viewer')
     try {
+      if (await handleX402Catalog(req, res, url, body)) return
+      if (await handleDynamicX402NodeHttp(req, res, url, body, x402DynamicDeps)) return
+      if (req.method === 'GET' && url.pathname === '/api/x402/stats') {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({
+          ...x402Router.paywall.getStats(),
+          staticEndpoints: FTL_X402_ENDPOINTS.length,
+          discoveredEndpoints: x402Spawner.listRecords().length,
+        }))
+        return
+      }
+      const x402Spec = x402Router.match(url.pathname)
+      if (x402Spec) {
+        const method = (req.method ?? 'GET').toUpperCase()
+        const result = await x402Router.paywall.handleRequest(x402Spec, {
+          method,
+          url: req.url ?? x402Spec.path,
+          headers: req.headers,
+          rawBody: method === 'POST' ? Buffer.from(body, 'utf8') : undefined,
+        })
+        if (result.status === 204) { res.writeHead(204, result.headers).end(); return }
+        res.writeHead(result.status, result.headers).end(JSON.stringify(result.body))
+        return
+      }
       if (await handleSolanaRouter(req, res, url, body)) return
       if (await handleSolanaHoldings(req, res, url)) return
       if (await handlePoolStats(req, res, url)) return
@@ -513,17 +640,18 @@ export function startApi(port: number) {
     researchDirty.add(`${chain}:${address}`)
     if (researchDirty.size > 2000) { researchDirty.clear(); researchAll = true }
   })
-  setInterval(() => {
+  const t1 = setInterval(() => {
     if (!researchDirty.size && !researchAll) return
     const msg: ServerMsg = { t: 'research', keys: researchAll ? [] : [...researchDirty], enrolled: researchEnrolled, all: researchAll, ts: Date.now() }
     researchDirty.clear(); researchEnrolled = false; researchAll = false
     for (const ws of clients.keys()) send(ws, msg)
-  }, 1000).unref()
+  }, 1000)
+  t1.unref()
 
   // token summaries change on every event; coalesce to one push per token per second
   const dirty = new Set<string>()
   bus.on('token', (chain: Chain, address: string) => dirty.add(`${chain}|${address}`))
-  setInterval(() => {
+  const t2 = setInterval(() => {
     if (!dirty.size || !clients.size) { dirty.clear(); return }
     const keys = [...dirty].slice(0, 200)
     dirty.clear()
@@ -533,10 +661,24 @@ export function startApi(port: number) {
       if (!s || s.pools === 0) continue
       for (const ws of clients.keys()) send(ws, { t: 'token', s })
     }
-  }, 1000).unref()
-  setInterval(() => { const s = status(); for (const ws of clients.keys()) send(ws, { t: 'status', s }) }, 5000).unref()
+  }, 1000)
+  t2.unref()
+  const t3 = setInterval(() => { if (!clients.size) return; const s = status(); for (const ws of clients.keys()) send(ws, { t: 'status', s }) }, 5000)
+  t3.unref()
+  server.on('close', () => { clearInterval(t1); clearInterval(t2); clearInterval(t3) })
 
   server.listen(port, '0.0.0.0', () => console.log(`[api] listening on :${port}`))
-  startResearch()
+  if (port !== 0) {
+    startResearch()
+    if (process.env.FTL_DISABLE_STARTUP_SWEEP !== '1') {
+      const runSweep = () => {
+        x402Spawner.sweep({ ...x402DynamicDeps, maxPrograms: 8 }).catch(() => {})
+      }
+      setTimeout(runSweep, 12_000).unref()
+      const tSweep = setInterval(runSweep, 10 * 60_000)
+      tSweep.unref()
+      server.on('close', () => clearInterval(tSweep))
+    }
+  }
   return server
 }
