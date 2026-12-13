@@ -1,6 +1,6 @@
 import { createContext, forwardRef, useCallback, useContext, useEffect, useRef, useState, type AnchorHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
 import { Link, type Href } from 'expo-router'
-import { img } from '@/lib/format'
+import { img, venue as venueLabel, venueHue } from '@/lib/format'
 import { useLive } from '@/lib/live'
 import { useSocial } from '@/lib/social'
 import type { Chain } from '@/lib/types'
@@ -60,6 +60,18 @@ export function Avatar({ image, label, size = 38, chain }: { image?: string | nu
     {src && failed !== src ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} /> : null}
     {chain ? <i className={`lq-chain-dot ${chain}`} title={chain === 'solana' ? 'Solana' : 'Robinhood Chain'} /> : null}
   </span>
+}
+
+export function VenueBadge({ slug, count, active, onClick }: { slug: string; count?: number; active?: boolean; onClick?: () => void }) {
+  const hue = venueHue(slug)
+  const label = venueLabel(slug)
+  const style = { '--venue-hue': hue } as CSSProperties
+  if (onClick) {
+    return <button type="button" className={`lq-venue-badge is-interactive ${active ? 'is-active' : ''}`} style={style} aria-pressed={active} onClick={onClick}>
+      <i /><span>{label}</span>{count !== undefined ? <b>{count}</b> : null}
+    </button>
+  }
+  return <span className="lq-venue-badge" style={style}><i /><span>{label}</span>{count !== undefined ? <b>{count}</b> : null}</span>
 }
 
 export function LiveBadge({ compact = false }: { compact?: boolean }) {

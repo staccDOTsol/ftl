@@ -1,15 +1,15 @@
 {
   "expo": {
-    "name": "liquidityxyz",
+    "name": "FTL · Live LP",
     "slug": "ftl-follow-the-liquidity",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "liquidityxyz",
+    "scheme": "ftl",
     "userInterfaceStyle": "dark",
     "ios": {
       "icon": "./assets/images/icon.png",
-      "bundleIdentifier": "fun.liquidityxyz.app",
+      "bundleIdentifier": "xyz.holosol.ftl",
       "supportsTablet": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
@@ -23,15 +23,15 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "fun.liquidityxyz.app"
+      "package": "xyz.holosol.ftl"
     },
     "web": {
       "output": "single",
       "favicon": "./assets/images/favicon.png",
       "bundler": "metro",
-      "name": "liquidityxyz",
-      "shortName": "liquidityxyz",
-      "description": "Follow the liquidity: every pool birth, add and pull on Solana and Robinhood Chain, live, with the bot fingerprints from the book.",
+      "name": "FTL · Live LP",
+      "shortName": "FTL",
+      "description": "Live Solana LP firehose, 1-tx atomic lp-zap, and direct DEX routing powered by HOLOSOL.",
       "themeColor": "#0b0e14",
       "backgroundColor": "#0b0e14"
     },

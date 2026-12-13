@@ -98,7 +98,7 @@ interface Flow { phase: Phase; signature: string | null; detail: string | null; 
 const IDLE: Flow = { phase: 'idle', signature: null, detail: null, failure: null, rebuild: false }
 const PHASE_LABEL: Partial<Record<Phase, string>> = { checking: 'Checking the blockhash…', approve: 'Approve in your wallet…', sending: 'Sending through the Composer…', confirming: 'Confirming on Solana…' }
 
-// Names for programs liquidityxyz already recognizes. Anything else is shown as
+// Names for programs FTL already recognizes. Anything else is shown as
 // unrecognized with links, so the person can look before approving.
 const KNOWN_PROGRAMS: Record<string, string> = {
   '11111111111111111111111111111111': 'System', ComputeBudget111111111111111111111111111111: 'Compute budget',
@@ -118,10 +118,10 @@ function ProgramsCalled({ programs, pasted = false }: { programs: string[]; past
   return <div className="lq-composer-calls">
     <p>{pasted ? 'You pasted this transaction; it was not built here.' : 'Built by the Composer, a hosted service, for your wallet to sign.'} This transaction calls {unique.length} {unique.length === 1 ? 'program' : 'programs'}; any of them can call others:</p>
     <ul>{unique.map(program => <li key={program}>
-      <strong>{KNOWN_PROGRAMS[program] ?? 'Not recognized by liquidityxyz'}</strong> <Address value={program} chars={5} />
+      <strong>{KNOWN_PROGRAMS[program] ?? 'Not recognized by FTL'}</strong> <Address value={program} chars={5} />
       {!KNOWN_PROGRAMS[program] ? <> · <a href={`/programs/${program}`}>Program frontier</a> · <a href={`https://solscan.io/account/${program}`} target="_blank" rel="noreferrer">Solscan</a></> : null}
     </li>)}</ul>
-    {unknown.length ? <p className="lq-composer-warn">{unknown.length === 1 ? 'One program here is' : `${unknown.length} programs here are`} not one liquidityxyz recognizes. Instructions built from a learned interface carry opaque argument bytes. Check what you are calling before you approve.</p> : null}
+    {unknown.length ? <p className="lq-composer-warn">{unknown.length === 1 ? 'One program here is' : `${unknown.length} programs here are`} not recognized by FTL. Check before signing.</p> : null}
     <p>A clean simulation means it ran against current mainnet state. It does not guarantee the outcome when it lands.</p>
   </div>
 }

@@ -1,4 +1,4 @@
-// liquidityxyz (FTL: follow the liquidity). Wire types shared by the server and the app.
+// FTL (follow the liquidity, powered by HOLOSOL). Wire types shared by the server and the app.
 // The server is the only writer; the app treats every field as read-only.
 
 export type Chain = 'solana' | 'robinhood'

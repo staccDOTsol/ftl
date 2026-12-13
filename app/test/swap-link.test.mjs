@@ -66,7 +66,7 @@ test('rate lines divide exactly and keep significant digits', () => {
 })
 
 test('pending swaps only restore a well-formed pending record under the shared key', () => {
-  assert.equal(PENDING_KEY, 'liquidityxyz.solana.pending.v1')
+  assert.equal(PENDING_KEY, 'ftl.solana.pending.v1')
   const signature = '5'.repeat(88)
   assert.deepEqual(parsePending(JSON.stringify({ signature, lastValidBlockHeight: 123, state: 'pending' })), { signature, lastValidBlockHeight: 123, state: 'pending' })
   assert.equal(parsePending(JSON.stringify({ signature, lastValidBlockHeight: 123, state: 'confirmed' })), null)

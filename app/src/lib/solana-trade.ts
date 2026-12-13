@@ -67,7 +67,7 @@ export function composerFeeLabel(quote: Pick<SolanaQuote, 'composed' | 'hops' | 
 
 export const COMPOSER_SOURCE_URL = 'https://github.com/staccDOTsol/lp-zap'
 /** Where decoded programs and their interfaces come from. */
-export const DECODED_PROGRAM_SOURCE = 'https://www.liquidityxyz.fun/programs'
+export const DECODED_PROGRAM_SOURCE = 'https://ftl.holosol.xyz/programs'
 
 /** The composer's in-kind fee on each hop: fee bps of the gross amount that
  * hop delivered, in that hop's output token (the route plan reports gross
@@ -83,7 +83,7 @@ export function composerHopFees(quote: Pick<SolanaQuote, 'composed' | 'hops' | '
 }
 
 // One acknowledgement per browser and composer program: a different program needs a new one.
-const ACK_KEY = 'liquidityxyz.composer-ack.v1'
+const ACK_KEY = 'ftl.composer-ack.v1'
 export function composerAcknowledged(programId: string | undefined): boolean {
   try { return localStorage.getItem(ACK_KEY) === (programId ?? 'unreported') } catch { return false }
 }
@@ -101,7 +101,7 @@ export function unacknowledgedComposedBuild(built: { composed?: boolean; quoteRe
 export const COMPOSED_BUILD_MESSAGE = 'This swap routes through the composer program. Review the composed route above and acknowledge it, then swap again. Nothing was signed.'
 
 // One acknowledgement per browser and decoded program, same rule as the composer.
-const DECODED_ACK_KEY = 'liquidityxyz.decoded-program-ack.v1'
+const DECODED_ACK_KEY = 'ftl.decoded-program-ack.v1'
 export function decodedProgramAcknowledged(programId: string | undefined): boolean {
   try { return localStorage.getItem(DECODED_ACK_KEY) === (programId ?? 'unreported') } catch { return false }
 }

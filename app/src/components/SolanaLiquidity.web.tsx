@@ -16,6 +16,7 @@ import { FollowTradingWallet } from './FollowTradingWallet.web'
 import { WrapSol } from './WrapSol.web'
 import { PoolYield } from './PoolYield.web'
 import { useTokenMeta } from '@/lib/token-meta'
+import { venue as formatVenue } from '@/lib/format'
 
 const ADVANCED = new Set(['tickLowerIndex', 'tickUpperIndex', 'minBinId', 'maxBinId', 'strategyType', 'configIndex'])
 const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
@@ -24,11 +25,11 @@ const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 // known FTL pool also selects its venue and pair; an unknown address is pasted as is.
 type Props = { t: TokenSummary; pools: PoolSummary[]; signer: SolanaSigner | null; onBack?: () => void; onLockChange: (locked: boolean) => void; origin?: FlowEvent | null; initialAction?: TradeAction; exitRequest?: boolean; initialPool?: string | null; initialVenue?: string; initialOperation?: LiquidityOperation }
 type Batch = { build: LiquidityBuild; owner: string; version: '1' | '0'; next: number; confirmed: string[]; pending?: { signature: string; lastValidBlockHeight: number } }
-const BATCH_KEY = 'liquidityxyz.solana.liquidity-batch.v1'
-const PENDING_KEY = 'liquidityxyz.solana.pending.v1'
+const BATCH_KEY = 'ftl.solana.liquidity-batch.v1'
+const PENDING_KEY = 'ftl.solana.pending.v1'
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Liquidity request failed. Try again.'
 const title = (operation: LiquidityOperation) => operation === 'initialize' ? 'Initialize pool' : operation === 'add' ? 'Add liquidity' : 'Remove liquidity'
-const venueName = (id: string) => id.replaceAll('-', ' ')
+const venueName = (id: string) => formatVenue(id)
 const routingVenue = (id: string) => id === 'raydium-amm' ? 'raydium-amm-v4' : id
 function readBatch(): Batch | null {
   try {

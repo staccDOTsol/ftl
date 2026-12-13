@@ -26,8 +26,8 @@ export default function Me() {
     <Screen>
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
         <View style={{ padding: 16, gap: 14 }} {...webData({ 'page-header': true })}>
-          <Txt v="label" color={C.accent}>Your space in the flow</Txt>
-          <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}><TokenAvatar label={social.profile?.handle || 'You'} size={54} /><View style={{ flex: 1, minWidth: 0, gap: 4 }}><Txt v="title">{social.profile?.handle ? '@' + social.profile.handle : 'Make yourself at home.'}</Txt><Txt v="small">Your follows and calls are ready. Pick a handle to make them yours.</Txt></View></View>
+          <Txt v="label" color={C.accent}>FTL · HOLOSOL</Txt>
+          <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}><TokenAvatar label={social.profile?.handle || 'FTL'} size={50} /><View style={{ flex: 1, minWidth: 0, gap: 4 }}><Txt v="title">{social.profile?.handle ? '@' + social.profile.handle : 'Settings'}</Txt></View></View>
         </View>
 
         <View style={{ paddingHorizontal: 16, paddingTop: 8, gap: 10, flexDirection: 'row', flexWrap: 'wrap' }}>
@@ -69,8 +69,8 @@ export default function Me() {
         <Section title="Privacy and account" collapsible>
           <View style={{ paddingHorizontal: 16, gap: 8 }}>
             <Txt v="small">Your calls, comments, likes, follows, handle, and optional push token are tied to this device profile key. Public blockchain activity is separate.</Txt>
-            <Button label="Read privacy policy" kind="ghost" onPress={() => void Linking.openURL('https://www.liquidityxyz.fun/privacy.html')} />
-            <Button label="Account deletion details" kind="quiet" onPress={() => void Linking.openURL('https://www.liquidityxyz.fun/account-deletion.html')} />
+            <Button label="Privacy policy" kind="ghost" onPress={() => void Linking.openURL('https://ftl.holosol.xyz/privacy.html')} />
+            <Button label="Account deletion" kind="quiet" onPress={() => void Linking.openURL('https://ftl.holosol.xyz/account-deletion.html')} />
             <Button label="Source on GitHub ↗" kind="quiet" onPress={() => void Linking.openURL('https://github.com/staccDOTsol/ftl')} />
             {deleteMsg ? <Txt v="small" color={deleteMsg.startsWith('Deleted') ? C.good : C.bad}>{deleteMsg}</Txt> : null}
             {!confirmDelete ? <Button label="Delete my profile and data" kind="ghost" disabled={!social.pubkey} onPress={() => { setDeleteMsg(null); setConfirmDelete(true) }} /> : (
@@ -112,11 +112,10 @@ export default function Me() {
           </View>
         </Section>
 
-        <Section title="About liquidityxyz" collapsible>
+        <Section title="About FTL" collapsible>
           <View style={{ paddingHorizontal: 16, gap: 8 }}>
-            <Txt v="small">liquidityxyz follows liquidity, not price. Bot crews arm a launch with pools before it moves: pools on a token still on its curve, bursts of funded pools within minutes, honeypot fee tiers, price ladders with no depth, liquidity pulled within blocks. The signals come from the forensic record in staccDOTsol/the-book.</Txt>
-            <Txt v="small">Robinhood Chain streams over dRPC. Solana uses filtered Helius parsed events and Flux Yellowstone for uncovered instructions and failover. The first lane to see a transaction posts it; an executed copy confirms it and sizes it.</Txt>
-            <Txt v="small" color={C.faint}>Not financial advice. Pools with 70%+ fees exist to take a buyer’s input.</Txt>
+            <Txt v="small">FTL powered by HOLOSOL streams live Solana and Robinhood Chain LP events with 1-tx atomic lp-zap and direct DEX routing.</Txt>
+            <Txt v="small" color={C.faint}>1 bp lp-zap · Holosol RPC · Not financial advice.</Txt>
           </View>
         </Section>
       </ScrollView>

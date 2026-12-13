@@ -17,7 +17,7 @@ import { inspectTransaction, type TransactionVersion } from '@/lib/solana-wire'
 import { assertLiquidityTransactionIntent, liquidityPositions, simulateLiquidity, type LiquidityOperation, type LiquidityPosition, type LiquidityQuote } from '@/lib/solana-liquidity'
 import { compactAmount, estimateLine, KIND_LABEL, parseZapProgress, POOL_SCOPED_VENUES, PREFERENCE_OPTIONS, routingVenue, stepLabel, ZAP_KEY, zapBuild, zapPlan, type ZapBuild, type ZapDirection, type ZapDone, type ZapPlan, type ZapPreference, type ZapProgress } from '@/lib/solana-zap'
 import { useTokenMeta } from '@/lib/token-meta'
-import { usd, short } from '@/lib/format'
+import { usd, short, venue as formatVenue } from '@/lib/format'
 import type { SolanaSigner } from './SolanaWallet.web'
 import SolanaLiquidity from './SolanaLiquidity.web'
 import { PoolYield } from './PoolYield.web'
@@ -25,11 +25,10 @@ import { ShareMove } from './ShareMove.web'
 import { Button, Chip, Press, Seg, Txt } from './ui'
 
 type Props = { t: TokenSummary; pools: PoolSummary[]; signer: SolanaSigner | null; onLockChange: (locked: boolean) => void; origin?: FlowEvent | null; exitRequest?: boolean; initialPool?: string | null; initialAmount?: string; advanced?: boolean; onConnect?: () => void; onBack?: () => void }
-const BATCH_KEY = 'liquidityxyz.solana.liquidity-batch.v1'
+const BATCH_KEY = 'ftl.solana.liquidity-batch.v1'
 const PLAN_REFRESH_MS = 45_000
 const NO_SOL_POOL = 'No SOL pool for this token yet'
-const VENUE: Record<string, string> = { 'raydium-cpmm': 'Raydium CPMM', 'raydium-clmm': 'Raydium CLMM', 'raydium-amm-v4': 'Raydium AMM v4', 'raydium-amm': 'Raydium AMM v4', orca: 'Orca', 'meteora-dlmm': 'Meteora DLMM', 'meteora-damm': 'Meteora DAMM', 'meteora-damm-v2': 'Meteora DAMM v2', pumpswap: 'PumpSwap' }
-const venueName = (id: string) => VENUE[id] ?? id.replaceAll('-', ' ')
+const venueName = (id: string) => formatVenue(id)
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'The operation could not finish. Please try again.'
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const account = (address: string) => `https://solscan.io/account/${address}`
@@ -64,7 +63,7 @@ export default function ZapLiquidity(props: Props) {
 function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, initialAmount, onConnect, onOpenPool }: Props & { onOpenPool: () => void }) {
   const mint = t.address
   const [direction, setDirection] = useState<ZapDirection>(exitRequest ? 'out' : 'in')
-  const [amount, setAmount] = useState(initialAmount ?? '')
+  const [amount, setAmount] = useState(() => initialAmount || (exitRequest ? '' : '0.25'))
   const [preference, setPreference] = useState<ZapPreference>('auto')
   const [forcedPool, setForcedPool] = useState<string | null>(initialPool ?? null)
   const [showPools, setShowPools] = useState(false)
@@ -275,23 +274,23 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
   const addQuote = plan?.steps.find(step => step.kind === 'add')?.quote as LiquidityQuote | undefined
   const details = (addQuote?.details ?? {}) as Record<string, string | number | boolean | null | undefined>
   const primary = ((): { label: string; onPress?: () => void; busy?: boolean } => {
-    if (progress) return { label: progress.pending ? 'Check confirmation & continue' : `Continue ${progress.step + 1}/${progress.titles.length}`, busy, onPress: owner === progress.owner ? () => void act(() => execute(progress)) : undefined }
-    if (!owner) return { label: 'Connect wallet', busy, onPress: onConnect ?? (signer ? () => void act(signer.connect) : undefined) }
-    if (busy) return { label: phase ? 'Working…' : 'Please wait…', busy: true }
-    if (routerOk === false) return { label: 'Routing unavailable' }
+    if (progress) return { label: progress.pending ? 'CHECK & CONTINUE' : `CONTINUE ${progress.step + 1}/${progress.titles.length}`, busy, onPress: owner === progress.owner ? () => void act(() => execute(progress)) : undefined }
+    if (!owner) return { label: 'CONNECT', busy, onPress: onConnect ?? (signer ? () => void act(signer.connect) : undefined) }
+    if (busy) return { label: phase ? 'SIGNING…' : 'WORKING…', busy: true }
+    if (routerOk === false) return { label: 'ROUTER OFFLINE' }
     if (direction === 'out') {
-      if (!position) return { label: walletPositions.length ? 'Choose a position' : 'No position to withdraw' }
-      if (planError?.key === key) return { label: 'Cannot price this exit' }
-      if (!plan) return { label: 'Pricing exit…', busy: true }
-      return { label: 'Withdraw to SOL', onPress: () => void act(start) }
+      if (!position) return { label: walletPositions.length ? 'PICK POSITION' : 'NO POSITION' }
+      if (planError?.key === key) return { label: 'RETRY EXIT' }
+      if (!plan) return { label: 'PRICING…', busy: true }
+      return { label: 'WITHDRAW TO SOL', onPress: () => void act(start) }
     }
-    if (!amountRaw) return { label: 'Enter an amount' }
-    if (solBalance !== null && BigInt(amountRaw) + 10_000_000n > BigInt(solBalance)) return { label: 'Insufficient SOL' }
-    if (noPool) return { label: 'No SOL pool yet' }
-    if (planError?.key === key) return { label: 'Quote unavailable' }
-    if (!plan) return { label: 'Finding the best pool…', busy: true }
-    if (version === null) return { label: 'Wallet cannot sign V0/V1' }
-    return { label: 'Deposit', onPress: () => void act(start) }
+    if (!amountRaw) return { label: 'ENTER AMOUNT' }
+    if (solBalance !== null && BigInt(amountRaw) + 10_000_000n > BigInt(solBalance)) return { label: 'INSUFFICIENT SOL' }
+    if (noPool) return { label: 'NO SOL POOL' }
+    if (planError?.key === key) return { label: 'RETRY QUOTE' }
+    if (!plan) return { label: 'FINDING BEST POOL…', busy: true }
+    if (version === null) return { label: 'UNSUPPORTED WALLET' }
+    return { label: `ZAP ${amount} SOL`, onPress: () => void act(start) }
   })()
   const primaryDisabled = progress ? owner !== progress.owner : !owner ? !onConnect && !signer : busy || routerOk === false || (direction === 'out'
     ? !position || planError?.key === key || !plan || (composed && !composerAck)
@@ -322,9 +321,15 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
         </View>
         <View style={st.row}>
           <View style={st.tokenButton}><View style={[st.dot, { backgroundColor: C.violet }]} /><Txt v="num" style={{ fontSize: T.sm }}>SOL</Txt></View>
-          <TextInput accessibilityLabel="SOL amount to deposit" value={amount} onChangeText={value => { setAmount(value); setError('') }} editable={!locked} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor={C.faint} style={st.amount} />
+          <TextInput accessibilityLabel="SOL amount to deposit" value={amount} onChangeText={value => { setAmount(value); setError('') }} editable={!locked} keyboardType="decimal-pad" placeholder="0.25" placeholderTextColor={C.faint} style={st.amount} />
         </View>
-        {owner ? <Txt v="monoSmall">FTL handles the token split. Shortcuts reserve 0.01 SOL for fees.</Txt> : null}
+        <View style={st.wrap}>
+          {['0.1', '0.25', '0.5', '1'].map(preset => (
+            <Press key={preset} disabled={locked} onPress={() => { setAmount(preset); setError('') }} accessibilityRole="button" style={({ hovered, pressed }) => [st.miniChip, amount === preset && { backgroundColor: C.accentDim, borderColor: C.accent }, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
+              <Txt v="label" color={amount === preset ? C.accent : C.muted}>{preset} SOL</Txt>
+            </Press>
+          ))}
+        </View>
       </View>
     </> : <View style={st.panel}>
       <View style={st.between}><Txt v="label">You withdraw</Txt><Button kind="quiet" size="sm" label="Refresh" disabled={busy || !owner} onPress={() => void refreshPositions()} /></View>
@@ -426,6 +431,7 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
 
     {planError?.key === key && key && !locked ? <Button label="Retry quote" kind="ghost" onPress={() => void fetchPlan(key)} /> : null}
     <Button label={primary.label} busy={primary.busy} disabled={primaryDisabled} onPress={() => primary.onPress?.()} style={st.primary} />
+    <Txt v="monoSmall" style={{ textAlign: 'center' }}>{plan?.composerFeeBps ?? 1} bp lp-zap · {plan ? `${plan.slippageBps / 100}%` : '0.5%'} slip · Holosol RPC</Txt>
 
     {result ? <View style={[st.details, { borderColor: C.accent + '66' }]}>
       <Txt v="h2" color={C.accent}>{result.direction === 'in' ? `Deposited into ${venueName(result.venue)}` : `Withdrawn to SOL from ${venueName(result.venue)}`}</Txt>
@@ -446,25 +452,18 @@ function ComposedZapNotice({ plan, acknowledged, onAcknowledge }: { plan: ZapPla
   const program = plan.composerProgramId, recipient = plan.composerFeeRecipient, feeBps = plan.composerFeeBps ?? 1
   const inLabel = plan.direction === 'in'
   return <View style={st.composerBox} accessibilityRole="summary" accessibilityLabel="Composed zap disclosure">
-    <Txt v="label" color={C.text}>One signature · composed through lp-zap</Txt>
-    <Txt v="small">
-      The {inLabel ? 'swap and the deposit' : 'withdrawal and the swap back'} run in one transaction through the lp-zap composer program. The {inLabel ? 'deposit is sized from what the swap actually delivers' : 'swap spends exactly what the withdrawal delivers'}, so nothing is left half-done.
-    </Txt>
     <View style={st.links}>
-      {program
-        ? <Press onPress={() => void Linking.openURL(account(program))} accessibilityRole="link"><Txt v="monoSmall" color={C.accent}>Program {short(program, 4)} ↗</Txt></Press>
-        : <Txt v="monoSmall" color={C.warn}>Program id not reported by the router</Txt>}
+      <Txt v="label" color={C.accent}>1-TX ATOMIC LP-ZAP</Txt>
+      {program ? <Press onPress={() => void Linking.openURL(account(program))} accessibilityRole="link"><Txt v="monoSmall" color={C.accent}>{short(program, 4)} ↗</Txt></Press> : null}
       <Press onPress={() => void Linking.openURL(COMPOSER_SOURCE_URL)} accessibilityRole="link"><Txt v="monoSmall" color={C.accent}>Source ↗</Txt></Press>
     </View>
-    <Txt v="small" color={C.text}>Composer fee: {feeBps / 100}% of the swapped side, taken in that token{recipient ? <Txt v="monoSmall"> · paid to {short(recipient, 4)}</Txt> : null}</Txt>
-    <Txt v="small" color={C.text}>What it enforces</Txt>
-    <Txt v="small">Each step keeps its quoted minimum — the swap&apos;s minimum out and the venue&apos;s own deposit bounds. If any step fails, nothing happens and only the network fee is spent.</Txt>
-    <Txt v="small" color={C.text}>What it does not cover</Txt>
-    <Txt v="small">Prices can move before the transaction lands. When a build cannot prove every amount on chain, the server falls back to two separate transactions and says so in the run.</Txt>
+    <Txt v="monoSmall" color={C.text}>
+      {feeBps} bp in kind{recipient ? ` → ${short(recipient, 4)}` : ''} · {inLabel ? 'swap + deposit' : 'exit + swap'} atomic · min-out enforced
+    </Txt>
     <Press onPress={acknowledged ? undefined : onAcknowledge} disabled={acknowledged} accessibilityRole="checkbox" accessibilityState={{ checked: acknowledged }}
       style={({ hovered }) => [st.ack, acknowledged && st.ackDone, hovered && !acknowledged && { opacity: 0.85 }]}>
       <View style={[st.tick, acknowledged && st.tickDone]}>{acknowledged ? <Txt v="monoSmall" color={C.bg}>✓</Txt> : null}</View>
-      <Txt v="small" color={C.text} style={{ flex: 1 }}>I understand this {inLabel ? 'deposit' : 'withdrawal'} runs through the composer program and pays its fee on the swapped side.</Txt>
+      <Txt v="small" color={C.text} style={{ flex: 1 }}>Acknowledge 1-tx lp-zap composer & {feeBps} bp fee</Txt>
     </Press>
   </View>
 }

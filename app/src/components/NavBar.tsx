@@ -46,8 +46,8 @@ export function NavBar({ state, descriptors, navigation }: BottomTabBarProps) {
   return (
     <View style={[st.rail, { paddingTop: insets.top + 20 }]}>
       <View style={{ paddingHorizontal: 20, gap: 2 }}>
-        <Text style={st.brand}>liquidity<Text style={{ color: C.text }}>xyz</Text></Text>
-        <Text style={st.tag}>follow the liquidity</Text>
+        <Text style={st.brand}>⚡ FTL</Text>
+        <Text style={st.tag}>HOLOSOL · LIVE LP</Text>
       </View>
       <View style={{ marginTop: 24, gap: 2, paddingHorizontal: 10 }}>
         {items.map((it: any) => (
@@ -69,7 +69,7 @@ export function NavBar({ state, descriptors, navigation }: BottomTabBarProps) {
       <Pulse />
       <View style={{ marginTop: 'auto', paddingHorizontal: 20, paddingBottom: 20, gap: 4 }}>
         <Text style={st.tag}>open source</Text>
-        {[['liquidityxyz', 'https://github.com/staccDOTsol/ftl'], ['router', 'https://github.com/staccDOTsol/autobahn'], ['lst engine', 'https://github.com/staccDOTsol/permissionless-lst-engine']].map(([label, url]) => (
+        {[['FTL', 'https://github.com/staccDOTsol/ftl'], ['lp-zap', 'https://github.com/staccDOTsol/lp-zap'], ['router', 'https://github.com/staccDOTsol/autobahn']].map(([label, url]) => (
           <Press key={url} onPress={() => void Linking.openURL(url)} accessibilityRole="link" style={({ hovered }) => [{ paddingVertical: 2 }, hovered && { opacity: 0.8 }]}>
             <Text style={[st.navLabel, { fontSize: 12 }]}>github · {label} ↗</Text>
           </Press>

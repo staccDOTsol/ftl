@@ -46,7 +46,7 @@ function WalletActions(props: Props & { signer: SolanaSigner | null; onBack?: ()
   const [locked, setLocked] = useState(false)
   useEffect(() => {
     const restore = setTimeout(() => {
-      if (localStorage.getItem('liquidityxyz.solana.liquidity-batch.v1') || localStorage.getItem('liquidityxyz.solana.zap.v1')) setMode('liquidity')
+      if (localStorage.getItem('ftl.solana.liquidity-batch.v1') || localStorage.getItem('ftl.solana.zap.v1')) setMode('liquidity')
     }, 0)
     return () => clearTimeout(restore)
   }, [])

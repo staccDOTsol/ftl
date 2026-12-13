@@ -11,6 +11,17 @@ export default function Root({ children }: PropsWithChildren) {
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover" />
         <meta name="theme-color" content="#0b0d12" />
+        <title>FTL · Live LP</title>
+        <meta name="description" content="Live Solana LP firehose, 1-tx atomic lp-zap, and direct DEX routing powered by HOLOSOL." />
+        <link rel="manifest" href="/manifest.json" />
+        <meta property="og:type" content="website" />
+        <meta property="og:site_name" content="FTL · HOLOSOL" />
+        <meta property="og:title" content="FTL · Live LP" />
+        <meta property="og:description" content="Live Solana LP firehose, 1-tx atomic lp-zap, and direct DEX routing powered by HOLOSOL." />
+        <meta property="og:url" content="https://ftl.holosol.xyz" />
+        <meta name="twitter:card" content="summary" />
+        <meta name="twitter:title" content="FTL · Live LP" />
+        <meta name="twitter:description" content="Live Solana LP firehose, 1-tx atomic lp-zap, and direct DEX routing powered by HOLOSOL." />
         <ScrollViewStyleReset />
         <style dangerouslySetInnerHTML={{ __html: CSS }} />
       </head>

@@ -32,7 +32,7 @@ test('estimate and progress lines read like a swap', () => {
   assert.equal(stepLabel(0, 2, plan.steps[0].title), '1/2 Swapping 0.4975 SOL → $BORDR')
 })
 test('resumable progress only restores a well-formed record', () => {
-  assert.equal(ZAP_KEY, 'liquidityxyz.solana.zap.v1')
+  assert.equal(ZAP_KEY, 'ftl.solana.zap.v1')
   const good = { planId: 'p', owner: 'o', version: '1', direction: 'in', mint: MINT, venue: 'orca', pool: 'x', titles: ['a', 'b'], step: 1, confirmed: [SIG], done: [], expiresAt: 5 }
   assert.deepEqual(parseZapProgress(JSON.stringify(good)), good)
   assert.deepEqual(parseZapProgress(JSON.stringify({ ...good, built: { step: 1, transactions: [{ transaction: 'x', lastValidBlockHeight: 1, expectedSigners: ['o'] }], next: 0, quote: {} }, pending: { signature: SIG, lastValidBlockHeight: 9 } }))?.pending, { signature: SIG, lastValidBlockHeight: 9 })

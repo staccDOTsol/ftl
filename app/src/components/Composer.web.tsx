@@ -60,8 +60,7 @@ function Workspace() {
 
   return <div className="lq-page lq-composer-page"><div className="lq-page-inner">
     <header className="lq-page-heading">
-      <div><div className="lq-eyebrow">Solana / The Composer</div><h1>Compose any Solana transaction.</h1>
-        <p>Say what you want, or build an instruction from a program’s IDL. The Composer, a hosted service, returns an unsigned transaction for your wallet. Plans are ranked by whether they actually simulate against mainnet, and nothing is signed until you click and approve it.</p></div>
+      <div><div className="lq-eyebrow">FTL · COMPOSER</div><h1>Compose tx.</h1></div>
       <div className="lq-page-heading-actions"><span className={`lq-composer-health ${health?.ok ? 'is-live' : health ? 'is-down' : ''}`} title={health?.note ?? ''}><i />{health ? health.ok ? `Service live${health.version ? ` · v${health.version}` : ''}` : 'Service unreachable' : 'Checking service…'}</span></div>
     </header>
 

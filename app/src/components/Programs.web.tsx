@@ -31,7 +31,7 @@ export default function Programs() {
   const discoveries = index.data?.buckets.reduce((total, bucket) => total + bucket.discoveries, 0) ?? 0
   return <div className="lq-page lq-program-page"><div className="lq-page-inner">
     <header className="lq-page-heading">
-      <div><div className="lq-eyebrow">Solana / The Composer</div><h1>The program frontier.</h1><p>Every new program in our traffic. Outer instructions, inner calls, and interfaces reconstructed from landed transactions.</p></div>
+      <div><div className="lq-eyebrow">FTL · PROGRAM FRONTIER</div><h1>Programs.</h1></div>
       <div className="lq-page-heading-actions"><span className={`lq-program-connection ${live.connected && index.lastPushTs ? 'is-live' : ''}`}><i />{live.connected && index.lastPushTs ? 'WebSocket live' : live.connected ? 'Subscribing…' : 'HTTP · reconnecting'}</span><button type="button" className="lq-icon-button" aria-label="Refresh program index" disabled={index.loading} onClick={index.refresh}><Icon name="refresh" /></button></div>
     </header>
     {index.error ? <Notice onRetry={index.refresh}>{index.error}</Notice> : null}

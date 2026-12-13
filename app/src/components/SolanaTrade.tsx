@@ -8,6 +8,6 @@ export default function SolanaTrade({ t }: { t: TokenSummary; pools: PoolSummary
   return <View style={{ gap: 10 }}>
     <Txt v="h2">Trade this market</Txt>
     <Txt v="small">In-app Solana signing is available on the web. This native build does not yet have a compatible trading wallet.</Txt>
-    <Button label="Open web trading" onPress={() => void Linking.openURL(`https://${process.env.EXPO_PUBLIC_WEB_HOST ?? 'liquidityxyz.fun'}/token/solana/${t.address}`)} />
+    <Button label="ZAP on FTL Web" onPress={() => void Linking.openURL(`https://${process.env.EXPO_PUBLIC_WEB_HOST ?? 'ftl.holosol.xyz'}/token/solana/${t.address}`)} />
   </View>
 }
