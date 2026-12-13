@@ -8,13 +8,10 @@ import { activityBuckets, recentEvents } from '@/lib/market-model'
 import { eventContext } from '@/lib/event-context'
 import { short, usd, usdOf } from '@/lib/format'
 import { parseSwapLink } from '@/lib/swap-link'
-import { composerTokenIntentHref } from '@/lib/composer'
-import type { Chain, FlowEvent, PoolSummary, Post, ResearchCoinDetail, TokenSummary, WalletSummary } from '@/lib/types'
+import type { Chain, FlowEvent, PoolSummary, Post, TokenSummary, WalletSummary } from '@/lib/types'
 import { FLAG } from '@/theme'
 import { Trade } from './Trade'
 import SwapTerminal from './SwapTerminal.web'
-import { Composer, PostItem } from './Posts'
-import { ResearchReport } from './Research'
 import { PoolYield } from './PoolYield.web'
 import { ActivityFeed } from './ActivityFeed.web'
 import { AppLink, Avatar, Choice, FollowButton, Icon, LiveBadge, Notice, Placeholder, VenueBadge, useToast } from './MarketUI.web'
@@ -25,17 +22,11 @@ export default function TokenWorkspace() {
   const { chain, address, event: eventId, action } = useLocalSearchParams<{ chain: Chain; address: string; event?: string; action?: string }>()
   const social = useSocial()
   const live = useLive()
-  const now = useNow(2000)
   const toast = useToast()
-  const [tab, setTab] = useState<'pools' | 'activity' | 'room' | 'research'>('pools')
-  const [posted, setPosted] = useState<Post[]>([])
+  const [tab, setTab] = useState<'pools' | 'activity'>('pools')
   const page = useLiveResource<Page>(`/api/token/${chain}/${address}${social.pubkey ? `?viewer=${social.pubkey}` : ''}`, 20_000, true)
   const origin = useLiveResource<FlowEvent>(eventId ? `/api/event/${encodeURIComponent(eventId)}` : null, 120_000)
   const events = useMemo(() => recentEvents([...(page.data?.events ?? []), ...live.events]).filter(event => event.chain === chain && event.token === address), [page.data?.events, live.events, chain, address])
-  const posts = useMemo(() => {
-    const byId = new Map([...(page.data?.posts ?? []), ...live.posts, ...posted].filter(post => post.chain === chain && post.token === address).map(post => [post.id, post]))
-    return [...byId.values()].sort((a, b) => b.ts - a.ts)
-  }, [page.data?.posts, live.posts, posted, chain, address])
   const inflowUsd = useMemo(() => {
     const vals = events.filter(e => e.kind === 'liq_add' || e.kind === 'pool_init').map(e => usdOf(e, live.status?.prices)).filter((v): v is number => v !== null && Number.isFinite(v))
     return vals.length ? vals.reduce((a, b) => a + b, 0) : null
@@ -66,8 +57,6 @@ export default function TokenWorkspace() {
         <button type="button" className="lq-copy-address" onClick={() => void copy()} aria-label="Copy token address">{chain === 'solana' ? 'SOL' : 'RH'}<i />{short(address, 6)}<Icon name="copy" size={12} /></button>
       </div>
       <div className="lq-token-header-actions">
-        <FollowButton kind="token" chain={chain} address={address} />
-        {chain === 'solana' ? <AppLink href={composerTokenIntentHref(address)} className="lq-button lq-ask-composer" label="Compose">Compose <Icon name="compose" size={14} /></AppLink> : null}
         <button type="button" className="lq-button lq-button-primary lq-mobile-trade-jump" onClick={() => document.getElementById('token-trade')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })}>ZAP <Icon name="arrow" size={14} /></button>
       </div>
     </header>
@@ -83,11 +72,9 @@ export default function TokenWorkspace() {
       {token.flags.filter(flag => flag !== 'first_pool').length ? <div className="lq-token-signals" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
         {token.flags.filter(flag => flag !== 'first_pool').map(flag => <span key={flag} title={FLAG[flag].about} style={{ padding: '4px 8px', borderRadius: 5, font: '9px var(--lq-mono)', border: `1px solid ${FLAG[flag].color}44`, color: FLAG[flag].color }}>{FLAG[flag].label}</span>)}
       </div> : null}
-      <section className="lq-panel lq-token-details"><div className="lq-discovery-tabs">{([{ value: 'pools', label: `Pools ${page.data.pools.length}` }, { value: 'activity', label: `Tape ${events.length || ''}` }, { value: 'room', label: `Calls ${posts.length || ''}` }, { value: 'research', label: 'Research' }] as const).map(item => <button type="button" key={item.value} aria-pressed={tab === item.value} className={tab === item.value ? 'is-active' : ''} onClick={() => setTab(item.value)}>{item.label}</button>)}</div>
+      <section className="lq-panel lq-token-details"><div className="lq-discovery-tabs">{([{ value: 'pools', label: `Pools ${page.data.pools.length}` }, { value: 'activity', label: `Tape ${events.length || ''}` }] as const).map(item => <button type="button" key={item.value} aria-pressed={tab === item.value} className={tab === item.value ? 'is-active' : ''} onClick={() => setTab(item.value)}>{item.label}</button>)}</div>
         {tab === 'pools' ? <div className="lq-token-pools">{page.data.pools.map(pool => <PoolRow key={pool.address} pool={pool} token={token} />)}{!page.data.pools.length ? <Placeholder title="No pools yet" /> : null}</div>
-          : tab === 'activity' ? <ActivityFeed events={events} chain={chain} token={address} title="Live tape" limit={45} />
-          : tab === 'room' ? <div className="lq-token-room"><Composer chain={chain} token={address} graduated={!!token.graduatedTs} onPosted={post => { setPosted(previous => [post, ...previous]); toast('Posted') }} />{posts.map(post => <PostItem key={post.id} p={post} now={now} />)}{!posts.length ? <Placeholder title="No calls yet" /> : null}</div>
-            : <TokenResearch chain={chain} address={address} />}
+          : <ActivityFeed events={events} chain={chain} token={address} title="Live tape" limit={45} />}
       </section>
       {page.data.wallets.length ? <section className="lq-panel"><header className="lq-panel-header"><h2>Top LP wallets</h2><span className="lq-eyebrow">{page.data.wallets.length}</span></header><div className="lq-token-wallets">{page.data.wallets.slice(0, 6).map(wallet => <div key={wallet.address}><AppLink href={`/wallet/${chain}/${wallet.address}`}><Avatar label={wallet.address.slice(-2)} size={28} /><span>{wallet.label || short(wallet.address)}</span></AppLink><FollowButton kind="wallet" chain={chain} address={wallet.address} compact /></div>)}</div></section> : null}
     </div><aside className="lq-token-trade" id="token-trade">
@@ -131,9 +118,4 @@ function PoolRow({ pool, token }: { pool: PoolSummary; token: TokenSummary }) {
     </div>
     {pool.chain === 'solana' ? <div style={{ width: '100%' }}><PoolYield venue={pool.venue} pool={pool.address} /></div> : null}
   </div>
-}
-
-function TokenResearch({ chain, address }: { chain: Chain; address: string }) {
-  const resource = useLiveResource<ResearchCoinDetail>(`/api/research/${chain}/${address}`, 30_000)
-  return resource.data ? <div className="lq-token-research"><ResearchReport coin={resource.data} /><AppLink href={`/research/${chain}/${address}`} className="lq-text-link">Full report <Icon name="arrow" size={14} /></AppLink></div> : resource.loading ? <Placeholder title="Loading research…" busy /> : <Placeholder title="Indexing…" action={<button type="button" className="lq-button" onClick={() => void resource.refresh()}>Retry</button>} />
 }

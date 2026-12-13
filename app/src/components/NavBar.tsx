@@ -8,7 +8,6 @@ import { useClock } from '@/lib/clock'
 import type { Chain, LaneStatus } from '@/lib/types'
 import { Press, Spark } from './ui'
 
-const GLYPH: Record<string, string> = { index: '◉', signals: '▲', following: '♥', leaders: '★', me: '●' }
 const LANE: Record<string, string> = { preconf: 'Preconfs', deshred: 'Deshred', geyser: "Dragon's Mouth", 'geyser-primary': 'Flux Yellowstone', 'geyser-drpc': 'dRPC Geyser', 'helius-parsed': 'Helius parsed', 'helius-laserstream': 'Helius LaserStream', logs: 'dRPC logs' }
 export const laneLabel = (l: LaneStatus) => LANE[l.lane] ?? l.lane
 
@@ -17,25 +16,21 @@ type BottomTabBarProps = Parameters<NonNullable<ComponentProps<typeof Tabs>['tab
 export function useWide() { return useWindowDimensions().width >= WIDE }
 
 // one component, two shapes: a left rail with the pulse on wide screens, a bottom bar on phones
-export function NavBar({ state, descriptors, navigation }: BottomTabBarProps) {
+export function NavBar({ state, navigation }: BottomTabBarProps) {
   const wide = useWide()
   const insets = useSafeAreaInsets()
-  const items = state.routes.map((route: any, i: number) => {
-    const focused = state.index === i
-    const label = String(descriptors[route.key].options.title ?? route.name)
-    const go = () => {
-      const ev = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true })
-      if (!focused && !ev.defaultPrevented) navigation.navigate(route.name as never)
-    }
-    return { key: route.key, name: route.name, label, focused, go }
-  })
+  const liveItems = [
+    { key: 'live', label: 'Live', glyph: '◉', focused: state.routes[state.index]?.name === 'index', go: () => navigation.navigate('index' as never) },
+    { key: 'zap', label: 'Zap', glyph: '⚡', focused: false, go: () => router.push('/swap') },
+    { key: 'holdings', label: 'Holdings', glyph: '◈', focused: false, go: () => router.push('/holdings') },
+  ]
 
   if (!wide) {
     return (
       <View style={[st.bottom, { paddingBottom: Math.max(insets.bottom, 6) }]}>
-        {items.map((it: any) => (
+        {liveItems.map(it => (
           <Press key={it.key} onPress={it.go} accessibilityRole="tab" accessibilityState={{ selected: it.focused }} style={({ pressed }) => [st.bottomItem, pressed && { opacity: 0.6 }]}>
-            <Text style={[st.glyph, { color: it.focused ? C.accent : C.ghost }]}>{GLYPH[it.name] ?? '•'}</Text>
+            <Text style={[st.glyph, { color: it.focused ? C.accent : C.ghost }]}>{it.glyph}</Text>
             <Text style={[st.bottomLabel, it.focused && { color: C.text }]}>{it.label}</Text>
           </Press>
         ))}
@@ -50,21 +45,13 @@ export function NavBar({ state, descriptors, navigation }: BottomTabBarProps) {
         <Text style={st.tag}>HOLOSOL · LIVE LP</Text>
       </View>
       <View style={{ marginTop: 24, gap: 2, paddingHorizontal: 10 }}>
-        {items.map((it: any) => (
+        {liveItems.map(it => (
           <Press key={it.key} onPress={it.go} accessibilityRole="tab" accessibilityState={{ selected: it.focused }}
             style={({ hovered, pressed }) => [st.navItem, hovered && !it.focused && { backgroundColor: C.hover }, it.focused && { backgroundColor: C.raised }, pressed && { opacity: 0.7 }]}>
-            <Text style={[st.glyph, { color: it.focused ? C.accent : C.ghost, width: 20 }]}>{GLYPH[it.name] ?? '•'}</Text>
+            <Text style={[st.glyph, { color: it.focused ? C.accent : C.ghost, width: 20 }]}>{it.glyph}</Text>
             <Text style={[st.navLabel, it.focused && { color: C.text }]}>{it.label}</Text>
           </Press>
         ))}
-        <Press onPress={() => router.push('/holdings')} accessibilityRole="link" style={({ hovered, pressed }) => [st.navItem, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
-          <Text style={[st.glyph, { color: C.ghost, width: 20 }]}>?</Text>
-          <Text style={st.navLabel}>What can I do</Text>
-        </Press>
-        <Press onPress={() => router.push('/swap')} accessibilityRole="link" style={({ hovered, pressed }) => [st.navItem, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
-          <Text style={[st.glyph, { color: C.ghost, width: 20 }]}>⇄</Text>
-          <Text style={st.navLabel}>Swap</Text>
-        </Press>
       </View>
       <Pulse />
       <View style={{ marginTop: 'auto', paddingHorizontal: 20, paddingBottom: 20, gap: 4 }}>

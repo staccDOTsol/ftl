@@ -19,7 +19,7 @@ export default function Discover({ signals = false }: { signals?: boolean }) {
   const now = useNow(2000)
   const [chain, setChain] = useState<MarketChain>('solana')
   const [sort, setSort] = useState<MarketSort>('hot')
-  const [view, setView] = useState<'tokens' | 'activity' | 'calls'>('tokens')
+  const [view, setView] = useState<'tokens' | 'activity'>('tokens')
   const [venueFilter, setVenueFilter] = useState<string>('all')
   const [flag, setFlag] = useState<Flag | 'all'>('all')
   const [limit, setLimit] = useState(16)
@@ -77,23 +77,23 @@ export default function Discover({ signals = false }: { signals?: boolean }) {
         {!signals && spotlight ? <TokenSpotlight token={spotlight} /> : null}
         <section className="lq-panel lq-discovery-panel">
           <div className="lq-discovery-tabs" role="group" aria-label="Discovery view">
-            {([{ value: 'tokens', label: signals ? 'Signals' : 'Hot', icon: 'signal' }, { value: 'activity', label: 'Tape', icon: 'activity' }, { value: 'calls', label: 'Calls', icon: 'users' }] as const).map(tab => <button type="button" key={tab.value} className={view === tab.value ? 'is-active' : ''} aria-pressed={view === tab.value} onClick={() => setView(tab.value)}><Icon name={tab.icon} size={15} />{tab.label}{tab.value === 'activity' ? <i /> : null}</button>)}
+            {([{ value: 'tokens', label: signals ? 'Signals' : 'Hot', icon: 'signal' }, { value: 'activity', label: 'Tape', icon: 'activity' }] as const).map(tab => <button type="button" key={tab.value} className={view === tab.value ? 'is-active' : ''} aria-pressed={view === tab.value} onClick={() => setView(tab.value)}><Icon name={tab.icon} size={15} />{tab.label}{tab.value === 'activity' ? <i /> : null}</button>)}
             <span className="lq-discovery-period">{hours}H · {ranked.length} LIVE</span>
           </div>
-          {view !== 'calls' && liveVenues.length > 0 ? <div className="lq-venue-strip" role="group" aria-label="Filter by DEX venue">
+          {liveVenues.length > 0 ? <div className="lq-venue-strip" role="group" aria-label="Filter by DEX venue">
             <button type="button" className={`lq-venue-badge is-interactive ${venueFilter === 'all' ? 'is-active' : ''}`} onClick={() => setVenueFilter('all')} aria-pressed={venueFilter === 'all'}>
               <i /><span>All DEXs</span><b>{liveVenues.length}</b>
             </button>
             {liveVenues.map(([slug, count]) => <VenueBadge key={slug} slug={slug} count={count} active={venueFilter === slug} onClick={() => setVenueFilter(current => current === slug ? 'all' : slug)} />)}
           </div> : null}
-          {view !== 'calls' ? <div className="lq-market-toolbar">
+          <div className="lq-market-toolbar">
             <Choice value={chain} options={chains} onChange={value => { setChain(value); setVenueFilter('all'); setLimit(16) }} label="Filter by chain" />
             {view === 'tokens' ? <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Choice value={sort} options={sortOptions} onChange={setSort} label="Sort tokens" className="lq-flat-choice" />
               <label className="lq-inline-search"><Icon name="search" size={14} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Filter" aria-label="Filter trending tokens" /></label>
               <button type="button" className="lq-icon-button" aria-label="Refresh" disabled={resource.loading} onClick={() => void resource.refresh()}><Icon name="refresh" size={14} className={resource.loading ? 'lq-is-spinning' : ''} /></button>
             </div> : <LiveBadge />}
-          </div> : null}
+          </div>
           {view === 'tokens' ? <>
             {signals ? <div className="lq-signal-options" style={{ paddingTop: 10 }}><div><button type="button" aria-pressed={flag === 'all'} onClick={() => setFlag('all')}>All</button>{(['pounce', 'burst_5_600', 'multi_venue', 'honeypot_fee', 'ladder', 'jit'] as Flag[]).map(item => <button type="button" key={item} aria-pressed={flag === item} onClick={() => setFlag(item)} title={FLAG[item].about}>{FLAG[item].label}</button>)}</div></div> : null}
             {resource.error ? <Notice onRetry={() => void resource.refresh()}>Snapshot retry · live stream active</Notice> : null}
@@ -103,12 +103,11 @@ export default function Discover({ signals = false }: { signals?: boolean }) {
               <span className="lq-disclosure-line"><b>1 bp lp-zap</b> · 0.5% slip · Holosol RPC</span>
               {ranked.length > limit ? <button type="button" className="lq-text-button" onClick={() => setLimit(value => value + 16)}>More <Icon name="plus" size={13} /></button> : <LiveBadge />}
             </footer>
-          </> : view === 'activity' ? <ActivityFeed chain={chain} venueFilter={venueFilter === 'all' ? undefined : venueFilter} limit={80} title="Live tape" /> : <CallsRoom />}
+          </> : <ActivityFeed chain={chain} venueFilter={venueFilter === 'all' ? undefined : venueFilter} limit={80} title="Live tape" />}
         </section>
       </div>
       <aside className="lq-market-rail">
-        <ActivityFeed compact chain={chain} venueFilter={venueFilter === 'all' ? undefined : venueFilter} limit={8} onExpand={() => setView('activity')} />
-        <LeadersPreview />
+        <ActivityFeed compact chain={chain} venueFilter={venueFilter === 'all' ? undefined : venueFilter} limit={12} onExpand={() => setView('activity')} />
       </aside>
     </div>
   </div></div>

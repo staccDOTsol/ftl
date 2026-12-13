@@ -14,17 +14,10 @@ import '@/global.css'
 import WalletObserver from './WalletObserver.web'
 
 const HoldingsWallet = lazy(() => import('./HoldingsWallet.web'))
-const NAV: { href: string; label: string; icon: IconName; section?: string }[] = [
-  { href: '/', label: 'Live', icon: 'discover', section: 'FTL' },
-  { href: '/swap?mode=liquidity', label: 'Zap', icon: 'earn' },
-  { href: '/swap', label: 'Swap', icon: 'swap' },
+const NAV: { href: string; label: string; icon: IconName }[] = [
+  { href: '/', label: 'Live', icon: 'discover' },
+  { href: '/swap', label: 'Zap', icon: 'earn' },
   { href: '/holdings', label: 'Holdings', icon: 'wallet' },
-  { href: '/leaders', label: 'Leaders', icon: 'trophy', section: 'Edge' },
-  { href: '/signals', label: 'Signals', icon: 'signal' },
-  { href: '/following', label: 'Following', icon: 'users' },
-  { href: '/programs', label: 'Programs', icon: 'activity' },
-  { href: '/composer', label: 'Composer', icon: 'compose' },
-  { href: '/research', label: 'Research', icon: 'search' },
 ]
 
 function Brand() {
@@ -52,9 +45,7 @@ function Shell({ children }: { children: ReactNode }) {
   const [menu, setMenu] = useState(false)
   const [status, setStatus] = useState(false)
   const main = useRef<HTMLElement>(null)
-  const selected = (href: string) => href === '/swap?mode=liquidity' ? path === '/swap' && mode === 'liquidity'
-    : href === '/swap' ? path === '/swap' && mode !== 'liquidity'
-      : href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`)
+  const selected = (href: string) => href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`)
 
   useEffect(() => {
     let active = true
@@ -83,7 +74,7 @@ function Shell({ children }: { children: ReactNode }) {
   }, [path, mode])
 
   const nav = (close?: () => void) => <nav aria-label="Main navigation" className="lq-nav">
-    {NAV.map(item => <div key={item.href}>{item.section ? <div className="lq-nav-section">{item.section}</div> : null}<AppLink href={item.href} label={item.label} current={selected(item.href)} className={`lq-nav-item ${selected(item.href) ? 'is-active' : ''}`} onClick={close}>
+    {NAV.map(item => <div key={item.href}><AppLink href={item.href} label={item.label} current={selected(item.href)} className={`lq-nav-item ${selected(item.href) ? 'is-active' : ''}`} onClick={close}>
       <Icon name={item.icon} /><span>{item.label}</span>{item.href === '/' ? <i className="lq-nav-live" /> : null}
     </AppLink></div>)}
   </nav>
@@ -122,7 +113,7 @@ function Shell({ children }: { children: ReactNode }) {
         <AppLink href="/swap?mode=liquidity">ZAP <Icon name="arrow" size={12} /></AppLink>
       </footer>
       <nav className="lq-mobile-nav" aria-label="Quick navigation">
-        {[NAV[0], NAV[1], NAV[2], NAV[3], NAV[4]].map(item => <AppLink key={item.href} href={item.href} current={selected(item.href)} className={selected(item.href) ? 'is-active' : ''}><Icon name={item.icon} size={19} /><span>{item.label}</span></AppLink>)}
+        {NAV.map(item => <AppLink key={item.href} href={item.href} current={selected(item.href)} className={selected(item.href) ? 'is-active' : ''}><Icon name={item.icon} size={19} /><span>{item.label}</span></AppLink>)}
       </nav>
     </div>
     {search ? <SearchDialog onClose={() => setSearch(false)} /> : null}

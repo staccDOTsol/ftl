@@ -13,7 +13,8 @@ import { AppLink, Avatar, Icon, LiveBadge, Notice } from './MarketUI.web'
 export default function TradeWorkspace() {
   const params = useLocalSearchParams<{ in?: string; out?: string; amount?: string; mode?: string; pool?: string; action?: string; advanced?: string }>()
   const parsed = useMemo(() => parseSwapLink(params), [params])
-  const earn = parsed.mode === 'liquidity'
+  const defaultMode = params.mode ? parsed.mode : 'liquidity'
+  const earn = defaultMode === 'liquidity'
   const live = useLive()
   const tokens = useLiveResource<TokenSummary[]>('/api/tokens/hot?chain=solana&hours=12&limit=12', 30_000)
 
@@ -27,9 +28,10 @@ export default function TradeWorkspace() {
   const effectiveOut = parsed.outputMint ?? hottest?.address ?? null
   const initial = useMemo(() => ({
     ...parsed,
+    mode: defaultMode,
     outputMint: effectiveOut,
     amount: parsed.amount || (effectiveOut ? '0.25' : ''),
-  }), [parsed, effectiveOut])
+  }), [parsed, defaultMode, effectiveOut])
   const key = JSON.stringify({ ...initial, auto: !parsed.outputMint && !!effectiveOut })
 
   const meta = useTokenMeta([effectiveOut])
