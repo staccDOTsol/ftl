@@ -1928,7 +1928,10 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
                     feePayer: a.extra.feePayer,
                   })),
                   guidance: `Pay $${priceUsd} USDC via x402 v2 (0 SOL gas) or mint a universal Holosol session token at POST ${cfg.holosolOrigin}/x402/claim and pass X-Holosol-Session: <token>. ${formatWaresOneLiner()}`,
-                  wares: getDynamicWares(),
+                  wares: (() => {
+                    const w = getDynamicWares()
+                    return { arena: w.arena, claim: w.claim, proxy: w.proxy, topEvHeader: w.topEvHeader, parlay: w.parlay }
+                  })(),
                 }
                 sendJson(
                   res,

@@ -67,7 +67,7 @@ export class ProgramIndex {
     this.enabled = options.enabled !== false
     this.onUpdate = options.onUpdate
     this.composerHealth = { url: this.composerUrl ?? null, connected: null, checkedTs: null, reason: null }
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA auto_vacuum=INCREMENTAL;
       CREATE TABLE IF NOT EXISTS programs (
         address TEXT PRIMARY KEY, name TEXT, infrastructure INTEGER NOT NULL DEFAULT 0, known INTEGER NOT NULL DEFAULT 0,
         first_ts INTEGER NOT NULL, last_ts INTEGER NOT NULL, first_sig TEXT, last_sig TEXT, last_slot INTEGER,
@@ -230,6 +230,24 @@ export class ProgramIndex {
       }
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
+  }
+
+  pruneReceipts(retentionMs = 2 * 60 * MINUTE, maxEdgeReceipts = 200_000) {
+    const now = this.now()
+    const cutoff = now - Math.max(5 * MINUTE, retentionMs)
+    const activityCutoff = now - 24 * 60 * MINUTE
+    const receipts = this.sql('DELETE FROM program_receipts WHERE ts < ?').run(cutoff).changes
+    const txs = this.sql('DELETE FROM program_transactions WHERE ts < ?').run(cutoff).changes
+    const activity = this.sql('DELETE FROM program_activity WHERE ts < ?').run(activityCutoff).changes
+    let edgeReceipts = 0
+    const maxRow = (this.sql('SELECT MAX(rowid) AS m FROM program_edge_receipts').get() as Row | undefined)?.m
+    if (typeof maxRow === 'number' && maxRow > maxEdgeReceipts) {
+      edgeReceipts = this.sql('DELETE FROM program_edge_receipts WHERE rowid <= ?').run(maxRow - maxEdgeReceipts).changes
+    }
+    if (receipts || txs || edgeReceipts || activity) {
+      try { this.db.exec('PRAGMA incremental_vacuum(4096)') } catch {}
+    }
+    return { receipts: Number(receipts), txs: Number(txs), edgeReceipts: Number(edgeReceipts), activity: Number(activity) }
   }
 
   source(lane: string, connected: boolean, ts?: number) {

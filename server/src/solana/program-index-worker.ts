@@ -67,6 +67,7 @@ parentPort!.on('message', message => {
 })
 setInterval(() => index.flush(), 1000)
 setInterval(() => index.refreshInterfaces(), 30_000)
+setInterval(() => { try { index.pruneReceipts() } catch (error) { console.error('[programs:prune]', redact(String(error))) } }, 5 * 60_000).unref()
 setInterval(() => { void index.next().catch(error => console.error('[programs:learn]', redact(String(error)))) }, 2000)
 if (config.programDiscovery) {
   void index.checkHealth()

@@ -32,7 +32,7 @@ import { validProgram } from './solana/program-observation.ts'
 import type { ProgramUpdate } from '../../shared/programs.ts'
 import { FTL_X402_ENDPOINTS } from './x402/registry.ts'
 import { buildFtlGamesCatalog } from './x402/games.ts'
-import { getWaresHeaders, startWaresRefresher } from './x402/wares.ts'
+import { getWaresHeaders, setLocalRelevantGameSupplier, startWaresRefresher } from './x402/wares.ts'
 import { createX402Router } from './x402/paywall.ts'
 import { buildLlmsTxtX402Section, createX402CatalogHandler } from './x402/catalog.ts'
 import { createDynamicX402Spawner, dispatchDynamicMcpTool, handleDynamicX402NodeHttp, type DynamicSpawnerDeps } from './x402/dynamic-spawner.ts'
@@ -169,6 +169,24 @@ const handleX402Catalog = createX402CatalogHandler({
   },
 })
 const started = Date.now()
+setLocalRelevantGameSupplier(() => {
+  try {
+    const sol = laneStatus().find(l => l.lane === 'geyser-primary' && l.chain === 'solana')
+    const cat = buildFtlGamesCatalog({ db, lastSlot: () => (typeof sol?.lastSlot === 'number' ? sol.lastSlot : null), composerProgramId: config.lpZapProgramId })
+    const g = cat.games.find(x => x.id === 'ftl:fee-sniper') ?? cat.games[0]
+    if (!g) return null
+    return {
+      gameId: g.id,
+      product: 'ftl',
+      x402Endpoint: g.endpoint,
+      verifyCurl: g.verifyCurl,
+      expectedValueBps: g.expectedValueBps,
+      measuredAt: cat.generatedAt,
+      activeGameState: g.activeGameState,
+      equilibrium: g.equilibrium,
+    }
+  } catch { return null }
+})
 let programStatusCache: { at: number; value: ProgramBackfillStatus } | null = null
 
 const eventSelect = `SELECT e.*, t.symbol AS t_symbol, t.name AS t_name, t.image AS t_image, t.decimals AS t_decimals
