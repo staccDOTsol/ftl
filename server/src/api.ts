@@ -25,6 +25,7 @@ import { solanaDasFetch, solanaRpcFetch } from './solana/holosol-rpc.ts'
 import { validPublicKey } from './solana/router.ts'
 import type { Chain, ClientMsg, FlowEvent, Kind, ServerMsg, Status } from '../../shared/types.ts'
 import { getProgram, getProgramIdl, listPrograms, programBus } from './solana/program-service.ts'
+import { programIds as solanaProgramIds, venueOf as solanaVenueOf } from './solana/programs.ts'
 import { validProgram } from './solana/program-observation.ts'
 import type { ProgramUpdate } from '../../shared/programs.ts'
 
@@ -89,6 +90,7 @@ function feed(q: URLSearchParams) {
   if (after) { where.push('e.ts > ?'); args.push(after) }
   if (q.get('token')) { where.push('e.token = ?'); args.push(q.get('token')) }
   if (q.get('wallet')) { where.push('e.wallet = ?'); args.push(q.get('wallet')) }
+  if (q.get('venue')) { where.push('e.venue = ?'); args.push(q.get('venue')) }
   const as = q.get('as')
   if (as) {
     where.push(`((e.chain, e.wallet) IN (SELECT chain, address FROM follows WHERE user = ? AND kind = 'wallet')
@@ -220,6 +222,9 @@ export function startApi(port: number) {
       }
       if (req.method === 'GET') {
         if (b === 'status') out = { ...status(), dropped: counters.dropped() }
+        else if (b === 'venues' && c === 'solana' && !d) {
+          out = { count: solanaProgramIds.length, venues: solanaProgramIds.map(program => ({ venue: solanaVenueOf.get(program)!, program })) }
+        }
         else if (b === 'programs' && !c) {
           const integer = (name: string, fallback: number, max: number) => {
             const value = q.get(name)

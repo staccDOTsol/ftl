@@ -6,7 +6,7 @@ import bs58 from 'bs58'
 import { config, redact } from '../config.ts'
 import type { RawEvent } from '../hub.ts'
 import { decode, type NIx, type NTx, type TokenBal } from './decode.ts'
-import { programIds, specs, venueOf, RAYDIUM_AMM_V4 } from './programs.ts'
+import { programIds, specs, venueOf, ONE_BYTE_TAG_PROGRAMS } from './programs.ts'
 import { observePrograms, validProgram } from './program-observation.ts'
 import { ingestProgramObservations } from './program-service.ts'
 
@@ -140,7 +140,7 @@ export function parsedToRawEvents(value: any): RawEvent[] {
     const raw = typeof ix.rawData === 'string' ? bs58.decode(ix.rawData) : null
     let chosen: { disc: string; spec: (typeof choices extends Map<string, infer S> ? S : never) } | undefined
     if (raw) {
-      const disc = Buffer.from(raw.subarray(0, program === RAYDIUM_AMM_V4 ? 1 : 8)).toString('hex')
+      const disc = Buffer.from(raw.subarray(0, ONE_BYTE_TAG_PROGRAMS.has(program) ? 1 : 8)).toString('hex')
       const spec = choices.get(disc)
       if (spec) chosen = { disc, spec }
     } else if (typeof ix.instructionName === 'string') {
