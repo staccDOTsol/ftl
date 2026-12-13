@@ -920,13 +920,17 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
       if (req.method === 'POST' && parts[0] === 'intercompose' && !parts[1]) {
         let body: any = {}
         if (rawBody) {
-          try { body = JSON.parse(rawBody) } catch { reply(res, 400, { error: 'Invalid JSON body' }); return true }
+          try { body = JSON.parse(rawBody) } catch { reply(res, 400, { ok: false, error: 'Invalid JSON body' }); return true }
         }
-        const built = await buildIntercomposeRecipeTx(body, {
-          rpcUrl: options.rpcUrl,
-          fetch: fetcher,
-        })
-        reply(res, built.status, built.body)
+        try {
+          const built = await buildIntercomposeRecipeTx(body, {
+            rpcUrl: options.rpcUrl,
+            fetch: fetcher,
+          })
+          reply(res, 200, built)
+        } catch (err) {
+          reply(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Intercompose build failed' })
+        }
         return true
       }
 
@@ -941,7 +945,21 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         const limit = bodyLimit ?? Number(url.searchParams.get('limit') ?? url.searchParams.get('signatures') ?? 10)
         const learned = await greedyLearnProgram(programId, Number.isFinite(limit) ? limit : 10)
         const prelearned = getPrelearnedLearnResponse(programId)
-        reply(res, 200, prelearned ? { ...prelearned, ...learned, prelearned } : learned)
+        if (prelearned) {
+          const mergedRecipes = [
+            ...(Array.isArray(learned.recipes) ? learned.recipes : []),
+            ...(Array.isArray(prelearned.recipes) ? prelearned.recipes : []),
+          ]
+          reply(res, 200, {
+            ...prelearned,
+            ...learned,
+            recognizedAs: learned.recognizedAs ?? prelearned.recognizedAs,
+            recipes: mergedRecipes,
+            prelearned,
+          })
+        } else {
+          reply(res, 200, learned)
+        }
         return true
       }
 
