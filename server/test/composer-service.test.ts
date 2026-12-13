@@ -186,3 +186,22 @@ test('POST /api/composer/intent and /yolo return simulated atomic lp-zap plans w
   assert.ok(Array.isArray(y.log) && y.log.length >= 1)
   assert.ok(y.builtAtMs > 0 && y.expiresAtMs > y.builtAtMs)
 })
+
+test('POST /api/composer/tx/batch rejects self-composition of lp-zap program with HTTP 400', async () => {
+  for (const compose of [undefined, {}]) {
+    const r = await fetch(`${base}/tx/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        payer: PAYER,
+        ...(compose ? { compose } : {}),
+        instructions: [
+          { programId: PROGRAM, instruction: 'compose', args: {}, accounts: {} },
+        ],
+      }),
+    })
+    assert.equal(r.status, 400)
+    const j = await r.json() as any
+    assert.equal(j.error, 'Self-composition of lp-zap program is disallowed')
+  }
+})

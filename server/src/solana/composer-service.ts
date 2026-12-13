@@ -905,16 +905,34 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
           if (!Array.isArray(body.instructions) || !body.instructions.length) {
             reply(res, 400, { error: 'instructions array is required' }); return true
           }
+          if (body.instructions.length > 8) {
+            reply(res, 400, { error: 'Maximum 8 instructions per batch' }); return true
+          }
+          for (const step of body.instructions) {
+            const pid = typeof step?.programId === 'string' ? step.programId.trim() : ''
+            if (pid === composerProgramId || pid === LP_ZAP_DECLARED_PROGRAM_ID) {
+              reply(res, 400, { error: 'Self-composition of lp-zap program is disallowed' }); return true
+            }
+          }
           const payer = new PublicKey(payerStr)
           const stepIxs: TransactionInstruction[] = []
-          for (const step of body.instructions.slice(0, 8)) {
+          for (const step of body.instructions) {
             const idl = typeof step?.programId === 'string' && validPublicKey(step.programId) ? await fetchIdl(step.programId) : null
-            stepIxs.push(buildStepInstruction(payer, step, idl))
+            try {
+              stepIxs.push(buildStepInstruction(payer, step, idl))
+            } catch (err) {
+              reply(res, 400, { error: err instanceof Error ? err.message : 'Invalid batch instruction' }); return true
+            }
           }
           const useCompose = isObj(body.compose) || body.compose === true
-          const finalIxs = useCompose
-            ? [composeInstructions({ programId: composerPubkey, payer, steps: stepIxs.map(instruction => ({ instruction })) })]
-            : stepIxs
+          let finalIxs: TransactionInstruction[]
+          try {
+            finalIxs = useCompose
+              ? [composeInstructions({ programId: composerPubkey, payer, steps: stepIxs.map(instruction => ({ instruction })) })]
+              : stepIxs
+          } catch (err) {
+            reply(res, 400, { error: err instanceof Error ? err.message : 'Invalid compose payload' }); return true
+          }
           const fresh = await getFreshBlockhash()
           const built = encodeUnsignedV0(payer, fresh.blockhash, finalIxs, useCompose ? 1_000_000 : 600_000)
           const simulation = body.options?.simulate !== false ? await simulateTx(built.base64) : undefined

@@ -317,9 +317,14 @@ export function startApi(port: number) {
       let out: unknown
       const [a, b, c, d] = parts
       if (a !== 'api') {
+        const discoveryHeaders = {
+          link: '<https://holosol.xyz/.well-known/x402.json>; rel="payment", <https://holosol.xyz/.well-known/mcp.json>; rel="mcp", <https://holosol.xyz/llms.txt>; rel="llms"',
+          'x-holosol-discovery': 'https://holosol.xyz/.well-known/x402.json',
+          vary: 'Accept',
+        }
         if (url.pathname === '/llms.txt') {
           const s = status()
-          res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', vary: 'Accept' })
+          res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', ...discoveryHeaders })
             .end(renderLlmsTxt(s, buildLiveRates(s)))
           return
         }
@@ -327,14 +332,14 @@ export function startApi(port: number) {
           const accept = String(req.headers.accept ?? '').toLowerCase()
           if (!accept.includes('text/html') && (accept.includes('text/markdown') || accept.includes('text/plain'))) {
             const s = status()
-            res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', vary: 'Accept' })
+            res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', ...discoveryHeaders })
               .end(renderLlmsTxt(s, buildLiveRates(s)))
             return
           }
           if (!accept.includes('text/html') && accept.includes('application/json')) {
             const s = status()
             const liveRates = buildLiveRates(s)
-            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'Accept' }).end(JSON.stringify({
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...discoveryHeaders }).end(JSON.stringify({
               name: 'FTL',
               poweredBy: 'https://holosol.xyz',
               urls: { app: 'https://ftl.holosol.xyz', mirror: 'https://ftl.lping.fun', composer: 'https://ftl.holosol.xyz/composer', llmsTxt: 'https://ftl.holosol.xyz/llms.txt' },
@@ -355,7 +360,7 @@ export function startApi(port: number) {
             }))
             return
           }
-          res.writeHead(200, { 'content-type': 'text/plain', vary: 'Accept' }).end('ftl ok')
+          res.writeHead(200, { 'content-type': 'text/plain', ...discoveryHeaders }).end('ftl ok')
           return
         }
         if (url.pathname === '/health') { res.writeHead(200, { 'content-type': 'text/plain' }).end('ftl ok'); return }
