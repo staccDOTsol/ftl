@@ -169,10 +169,22 @@ const handleX402Catalog = createX402CatalogHandler({
   },
 })
 const started = Date.now()
+let gamesCatalogCache: { at: number; value: ReturnType<typeof buildFtlGamesCatalog> } | null = null
+function getCachedGamesCatalog() {
+  const now = Date.now()
+  if (gamesCatalogCache && now - gamesCatalogCache.at < 15_000) return gamesCatalogCache.value
+  const sol = laneStatus().find(l => l.lane === 'geyser-primary' && l.chain === 'solana')
+  const value = buildFtlGamesCatalog({
+    db,
+    lastSlot: () => (typeof sol?.lastSlot === 'number' ? sol.lastSlot : null),
+    composerProgramId: config.lpZapProgramId,
+  })
+  gamesCatalogCache = { at: now, value }
+  return value
+}
 setLocalRelevantGameSupplier(() => {
   try {
-    const sol = laneStatus().find(l => l.lane === 'geyser-primary' && l.chain === 'solana')
-    const cat = buildFtlGamesCatalog({ db, lastSlot: () => (typeof sol?.lastSlot === 'number' ? sol.lastSlot : null), composerProgramId: config.lpZapProgramId })
+    const cat = getCachedGamesCatalog()
     const g = cat.games.find(x => x.id === 'ftl:fee-sniper') ?? cat.games[0]
     if (!g) return null
     return {
@@ -456,11 +468,7 @@ export function startApi(port: number) {
       if (await handleX402Catalog(req, res, url, body)) return
       if (await handleDynamicX402NodeHttp(req, res, url, body, x402DynamicDeps)) return
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/x402/games') {
-        const lastSlot = () => {
-          const sol = laneStatus().find(l => l.lane === 'geyser-primary' && l.chain === 'solana')
-          return typeof sol?.lastSlot === 'number' ? sol.lastSlot : null
-        }
-        const payload = buildFtlGamesCatalog({ db, lastSlot, composerProgramId: config.lpZapProgramId })
+        const payload = getCachedGamesCatalog()
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',

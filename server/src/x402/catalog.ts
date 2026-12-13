@@ -1657,6 +1657,42 @@ export function buildLlmsTxtX402Section(options?: X402CatalogOptions): string {
 export function createX402CatalogHandler(options?: X402CatalogOptions) {
   const initialCfg = resolveOptions(options)
   const headers = discoveryHeadersFor(initialCfg.origin)
+  const docCache = new Map<string, { at: number; count: number; body: string }>()
+
+  const getDynamicCount = (): number => {
+    if (options?.getDynamicEntries) {
+      try { return options.getDynamicEntries().length } catch { return 0 }
+    }
+    return options?.dynamicEntries?.length ?? 0
+  }
+
+  const sendCachedDoc = (
+    res: ServerResponse,
+    key: string,
+    build: () => unknown,
+    extraHeaders: Record<string, string>,
+    headOnly: boolean,
+  ) => {
+    const now = Date.now()
+    const count = getDynamicCount()
+    const hit = docCache.get(key)
+    let body: string
+    if (hit && hit.count === count && now - hit.at < 10_000) {
+      body = hit.body
+    } else {
+      body = JSON.stringify(build())
+      docCache.set(key, { at: now, count, body })
+    }
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+      'access-control-allow-origin': '*',
+      'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
+      'access-control-allow-headers': 'Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, X-Holosol-Session, X-Holosol-Fleet-Token',
+      ...extraHeaders,
+    })
+    res.end(headOnly ? '' : body)
+  }
 
   const resolveEndpointMap = () => {
     const liveCfg = resolveOptions(options)
@@ -1686,7 +1722,7 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
         sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
         return true
       }
-      sendJson(res, 200, buildWellKnownX402(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+      sendCachedDoc(res, 'wk_x402', () => buildWellKnownX402(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
       return true
     }
 
@@ -1695,7 +1731,7 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
         sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
         return true
       }
-      sendJson(res, 200, buildOpenApiSpec(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+      sendCachedDoc(res, 'openapi', () => buildOpenApiSpec(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
       return true
     }
 
@@ -1704,7 +1740,7 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
         sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
         return true
       }
-      sendJson(res, 200, buildMcpManifest(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+      sendCachedDoc(res, 'mcp_manifest', () => buildMcpManifest(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
       return true
     }
 
@@ -1713,14 +1749,14 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
         sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
         return true
       }
-      sendJson(res, 200, buildAgentCard(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+      sendCachedDoc(res, 'agent_card', () => buildAgentCard(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
       return true
     }
 
     // /mcp (GET/HEAD manifest, POST Streamable HTTP JSON-RPC 2.0)
     if (pathname === '/mcp') {
       if (method === 'GET' || method === 'HEAD') {
-        sendJson(res, 200, buildMcpManifest(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
+        sendCachedDoc(res, 'mcp_manifest', () => buildMcpManifest(options), { ...headers, 'cache-control': 'public, max-age=30' }, headOnly)
         return true
       }
       if (method !== 'POST') {
