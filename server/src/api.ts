@@ -21,6 +21,7 @@ import { createPoolStatsHandler } from './solana/pool-stats.ts'
 import { createSolanaWrapHandler } from './solana/wrap.ts'
 import { createSolanaZapHandler } from './solana/zap.ts'
 import { createTokenMetaHandler, type TokenMetaRecord } from './solana/token-meta.ts'
+import { createComposerServiceHandler } from './solana/composer-service.ts'
 import { solanaDasFetch, solanaRpcFetch } from './solana/holosol-rpc.ts'
 import { validPublicKey } from './solana/router.ts'
 import type { Chain, ClientMsg, FlowEvent, Kind, ServerMsg, Status } from '../../shared/types.ts'
@@ -54,6 +55,13 @@ const handleTokenMeta = createTokenMetaHandler({ dasUrl: config.solanaDasRpc, rp
   tokenProgram: mint => { try { return (db.prepare('SELECT program_id FROM research_holder_state WHERE mint = ?').get(mint) as any)?.program_id ?? null } catch { return null } },
   learn: (mint, meta, complete) => setTokenMeta('solana', mint, meta, complete),
 } })
+const handleComposerService = createComposerServiceHandler({
+  rpcUrl: config.solanaQuoteRpc,
+  fetch: solanaRpcFetch,
+  composerProgramId: config.lpZapProgramId,
+  router: handleSolanaRouter,
+  hotTokens: limit => hot(new URLSearchParams({ chain: 'solana', limit: String(limit) })),
+})
 const started = Date.now()
 let programStatusCache: { at: number; value: ProgramBackfillStatus } | null = null
 
@@ -142,7 +150,37 @@ function leaderboard(q: URLSearchParams) {
   const rows = db.prepare(`SELECT w.*, (SELECT COUNT(*) FROM follows f WHERE f.kind = 'wallet' AND f.chain = w.chain AND f.address = w.address) AS followers
     FROM wallets w WHERE w.tokens >= ? ${chain ? 'AND w.chain = ?' : ''}
     ORDER BY w.hits DESC, (CAST(w.hits AS REAL) / w.tokens) DESC, w.last_ts DESC LIMIT 100`).all(...[min, ...(chain ? [chain] : [])]) as any[]
-  return rows.map(rowToWallet)
+  if (rows.length > 0) return rows.map(rowToWallet)
+  // Fresh-boot / live fallback: aggregate active LP wallets directly from stored events + wallets table.
+  const liveRows = db.prepare(`SELECT
+      e.chain AS chain,
+      e.wallet AS address,
+      w.label AS label,
+      SUM(CASE WHEN e.kind = 'pool_init' THEN 1 ELSE 0 END) AS inits,
+      SUM(CASE WHEN e.kind = 'liq_add' THEN 1 ELSE 0 END) AS adds,
+      SUM(CASE WHEN e.kind = 'liq_remove' THEN 1 ELSE 0 END) AS removes,
+      COUNT(DISTINCT CASE WHEN e.token IS NOT NULL AND e.token != '' THEN e.token END) AS tokens,
+      COALESCE(w.hits, 0) AS hits,
+      MIN(e.ts) AS first_ts,
+      MAX(e.ts) AS last_ts,
+      COUNT(*) AS events,
+      COUNT(DISTINCT CASE WHEN e.pool IS NOT NULL AND e.pool != '' THEN e.pool END) AS pools,
+      ROUND(COALESCE(SUM(CASE WHEN e.kind IN ('pool_init', 'liq_add') THEN COALESCE(e.quote_ui, 0) ELSE 0 END), 0), 4) AS inflow_quote,
+      (SELECT e2.venue FROM events e2 WHERE e2.chain = e.chain AND e2.wallet = e.wallet GROUP BY e2.venue ORDER BY COUNT(*) DESC LIMIT 1) AS top_venue,
+      (SELECT COUNT(*) FROM follows f WHERE f.kind = 'wallet' AND f.chain = e.chain AND f.address = e.wallet) AS followers
+    FROM events e
+    LEFT JOIN wallets w ON w.chain = e.chain AND w.address = e.wallet
+    WHERE e.wallet != '' ${chain ? 'AND e.chain = ?' : ''}
+    GROUP BY e.chain, e.wallet
+    ORDER BY (inits + adds + removes) DESC, events DESC, last_ts DESC
+    LIMIT 100`).all(...(chain ? [chain] : [])) as any[]
+  return liveRows.map(r => ({
+    ...rowToWallet(r),
+    events: r.events,
+    pools: r.pools,
+    inflowQuote: r.inflow_quote,
+    topVenue: r.top_venue ?? null,
+  }))
 }
 
 // A pasted Solana mint FTL has never indexed still resolves: the meta lookup
@@ -213,6 +251,7 @@ export function startApi(port: number) {
       if (await handleSolanaWrap(req, res, url, body)) return
       if (await handleSolanaZap(req, res, url, body)) return
       if (await handleTokenMeta(req, res, url)) return
+      if (await handleComposerService(req, res, url, body)) return
       if (await handleHeliusWaas(req, res, url, body)) return
       let out: unknown
       const [a, b, c, d] = parts

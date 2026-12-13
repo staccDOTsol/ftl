@@ -86,7 +86,7 @@ export const config = {
   // Observe every program in existing traffic, before venue classification.
   // Learning is serialized in a separate durable-index worker.
   programDiscovery: env('PROGRAM_DISCOVERY') !== '0',
-  composerUrl: env('COMPOSER_URL') ?? 'https://the-composer-svc.fly.dev',
+  composerUrl: env('COMPOSER_URL') ?? `http://127.0.0.1:${Number(env('PORT') ?? 8080)}/api/composer`,
   programDiscoveryBackfill: env('PROGRAM_DISCOVERY_BACKFILL') === '1',
 
   // Liquidity moves on pools and tokens older than this are counted, not stored:
