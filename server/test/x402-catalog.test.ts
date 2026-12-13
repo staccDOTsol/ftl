@@ -294,7 +294,7 @@ describe('FTL x402 catalog, OpenAPI 3.1 (pay v0.30.0), MCP, and Agent Card', () 
     assert.match(llms, /Active Endpoints: 15 \(14 core \+ 1 dynamically discovered\)/)
     assert.match(llms, /POST \/api\/x402\/d\/meteora-dlmm\/add-liquidity-by-strategy \(\$0\.0006 USDC\)/)
 
-    // Verify dynamic entries cap at 64 even if 80 are supplied
+    // Verify dynamic entries pass through uncapped (zero arbitrary 64 ceiling)
     const manyDynamic: DynamicX402Entry[] = Array.from({ length: 80 }, (_, i) => ({
       path: `/api/x402/d/prog-${i}/act-${i}`,
       summary: `Execute discovered Solana program action ${i}`,
@@ -304,9 +304,9 @@ describe('FTL x402 catalog, OpenAPI 3.1 (pay v0.30.0), MCP, and Agent Card', () 
       inputSchema: { type: 'object' },
       outputSchema: { type: 'object' },
     }))
-    const capped = buildWellKnownX402({ dynamicEntries: manyDynamic })
-    assert.equal(capped.endpointCounts.discovered, 64)
-    assert.equal(capped.resources.length, 14 + 64)
+    const uncapped = buildWellKnownX402({ dynamicEntries: manyDynamic })
+    assert.equal(uncapped.endpointCounts.discovered, 80)
+    assert.equal(uncapped.resources.length, 14 + 80)
   })
 
   test('HTTP routes serve /.well-known/x402(.json), /openapi.json, /.well-known/mcp.json, GET/POST /mcp, and /.well-known/agent-card.json', async () => {

@@ -30,7 +30,6 @@ export const CATALOG_VERSION = '2.0.0'
 
 const MAX_MCP_BODY_BYTES = 32_768
 const MAX_JSON_DEPTH = 12
-const MAX_DYNAMIC_ENTRIES = 64
 const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const LEADING_ACTION_VERBS = new Set([
@@ -1061,7 +1060,6 @@ function resolveOptions(options?: X402CatalogOptions) {
   const seenIds = new Set<string>(staticEndpoints.map(e => e.id))
   const dynamicEndpoints: X402CatalogEndpoint[] = []
   for (const raw of rawDynamic) {
-    if (dynamicEndpoints.length >= MAX_DYNAMIC_ENTRIES) break
     const ep = normalizeDynamicEntry(raw, lpZapProgramId)
     if (!ep || seenPaths.has(ep.path)) continue
     if (seenIds.has(ep.id)) ep.id = `${ep.id}-${dynamicEndpoints.length + 1}`

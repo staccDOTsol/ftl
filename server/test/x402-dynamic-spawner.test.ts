@@ -14,10 +14,10 @@ import {
 import {
   buildCompliantSummary,
   createDynamicX402Spawner,
+  DEFAULT_IDLE_PRUNE_MS,
   dispatchDynamicMcpTool,
   getDynamicX402CatalogEntries,
   handleDynamicX402Route,
-  MAX_SPAWNED_ENDPOINTS,
   notifyDiscoveryRefresh,
   recordComposerDiscovery,
   SLUG_REGEX,
@@ -430,14 +430,14 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     assert.ok(agentCard.skills.some((s: any) => s.id === 'd-orca-swap'), 'Agent card should include dynamic skill')
   })
 
-  it('5. caps registry at 64 endpoints ranked by activity + confidence + recency', () => {
+  it('5. graduates 120+ qualified endpoints uncapped with zero headcount ceiling and ranks highest activity first', () => {
     const spawner = createDynamicX402Spawner({
-      persistPath: makeTmpPersistPath('cap64'),
+      persistPath: makeTmpPersistPath('uncapped120'),
       disableDiscoveryPing: true,
       autoLoad: false,
     })
 
-    const instructions = Array.from({ length: 80 }, (_, idx) => ({
+    const instructions = Array.from({ length: 120 }, (_, idx) => ({
       name: `action_cluster_${idx}`,
       nameSource: 'idl',
       discriminator: [10, 20, 30, 40, 50, 60, (idx >> 8) & 0xff, idx & 0xff],
@@ -448,7 +448,7 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
       observedIn: idx + 1,
     }))
 
-    spawner.recordComposerDiscovery(
+    const res = spawner.recordComposerDiscovery(
       {
         address: CUSTOM_DEX_PROGRAM,
         recognizedAs: 'jupiter-v6',
@@ -459,10 +459,12 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     )
 
     const active = spawner.listRecords()
-    assert.equal(active.length, MAX_SPAWNED_ENDPOINTS)
-    assert.equal(active.length, 64)
-    // Highest-activity cluster (action_cluster_79 with observedIn=80) must survive at the top
-    assert.ok(active.some((r) => r.actionSlug === 'action-cluster-79'))
+    assert.equal(res.graduated.length, 120)
+    assert.equal(res.activeCount, 120)
+    assert.equal(active.length, 120)
+    assert.equal(getDynamicX402CatalogEntries({ spawner }).length, 120)
+    assert.equal(active[0].actionSlug, 'action-cluster-119')
+    assert.ok(active.some((r) => r.actionSlug === 'action-cluster-0'))
   })
 
   it('6. serves GET /discovered, GET manifest card (200 + 3-rel Link), empty POST -> 402, and paid POST -> 200 simulated tx', async () => {
@@ -798,80 +800,59 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     assert.ok(!serialized.includes('https://rpc.holosol.xyz'), 'raw URL leaked')
   })
 
-  it('11. evicts coldest 0-hit stale endpoint at 64/64 cap when a hotter program graduates and surfaces eviction stats on GET /discovered', async () => {
+  it('11. graduates 100+ distinct qualified programs live with zero headcount cap and exposes uncapped stats on GET /discovered', async () => {
     let fakeNow = 1_765_000_000_000
     const spawner = createDynamicX402Spawner({
-      persistPath: makeTmpPersistPath('lru-evict'),
+      persistPath: makeTmpPersistPath('uncapped-multi'),
       now: () => fakeNow,
-      evictionGraceMs: 15 * 60_000,
       disableDiscoveryPing: true,
       autoLoad: false,
     })
 
-    // Fill all 64 slots with 0-hit endpoints at T=0
-    const initialIxs = Array.from({ length: 64 }, (_, idx) => ({
-      name: `cold_action_${idx}`,
-      nameSource: 'idl',
-      discriminator: [11, 22, 33, 44, 55, 66, (idx >> 8) & 0xff, idx & 0xff],
-      accounts: [
-        { name: 'wallet', signer: true, writable: true },
-        { name: 'pool', signer: false, writable: true },
-      ],
-      observedIn: idx === 0 ? 1 : 2 + (idx % 3), // cold_action_0 has the lowest score
-    }))
+    // Batch 1: 70 actions on Jupiter v6
     spawner.recordDiscovery(
       {
         address: CUSTOM_DEX_PROGRAM,
         recognizedAs: 'jupiter-v6',
         hasPublishedIdl: true,
-        instructions: initialIxs,
+        instructions: Array.from({ length: 70 }, (_, idx) => ({
+          name: `route_kind_${idx}`,
+          nameSource: 'idl',
+          discriminator: [11, 22, 33, 44, 55, 66, (idx >> 8) & 0xff, idx & 0xff],
+          accounts: [
+            { name: 'wallet', signer: true, writable: true },
+            { name: 'pool', signer: false, writable: true },
+          ],
+          observedIn: 2,
+        })),
       },
       { notifyOrigin: false },
     )
-    assert.equal(spawner.listRecords().length, 64)
-    assert.ok(spawner.getRecord('jupiter-v6', 'cold-action-0'))
 
-    // Advance past 15m grace period (20 minutes)
-    fakeNow += 20 * 60_000
-
-    // Discover a hotter new program action (higher txSamples + hybrid IDL)
-    const hotRes = spawner.recordDiscovery(
+    // Batch 2: 40 more actions on Marinade (total 110 — zero headcount eviction!)
+    const res2 = spawner.recordDiscovery(
       {
-        address: ORCA_PROGRAM,
-        recognizedAs: 'orca',
+        address: MARINADE_PROGRAM,
+        recognizedAs: 'marinade',
         hasPublishedIdl: true,
-        instructions: [
-          {
-            name: 'swap',
-            nameSource: 'idl',
-            discriminator: [248, 198, 158, 145, 225, 117, 135, 200],
-            accounts: [
-              { name: 'wallet', signer: true, writable: true },
-              { name: 'whirlpool', signer: false, writable: true },
-            ],
-            observedIn: 12,
-          },
-        ],
+        instructions: Array.from({ length: 40 }, (_, idx) => ({
+          name: `stake_kind_${idx}`,
+          nameSource: 'idl',
+          discriminator: [21, 22, 33, 44, 55, 66, (idx >> 8) & 0xff, idx & 0xff],
+          accounts: [{ name: 'wallet', signer: true, writable: true }],
+          observedIn: 3,
+        })),
       },
       { notifyOrigin: false },
     )
 
-    // Hotter newcomer MUST graduate and evict cold-action-0 instead of freezing at 64/64!
-    assert.equal(hotRes.graduated.length, 1)
-    assert.equal(hotRes.graduated[0].key, 'orca/swap')
-    assert.ok(hotRes.evictedKeys.includes('jupiter-v6/cold-action-0'))
-    assert.equal(hotRes.evictedCount, 1)
-    assert.equal(hotRes.activeCount, 64)
-    assert.ok(hotRes.lastEvictedAt)
-    assert.equal(spawner.getRecord('jupiter-v6', 'cold-action-0'), undefined)
-    assert.ok(spawner.getRecord('orca', 'swap'))
+    assert.equal(res2.graduated.length, 40)
+    assert.equal(res2.activeCount, 110)
+    assert.equal(res2.prunedUnusedCount, 0)
+    assert.equal(spawner.listRecords().length, 110)
+    assert.equal(getDynamicX402CatalogEntries({ spawner }).length, 110)
 
-    // Manifest projection stays strictly bounded <= 64
-    const catalogEntries = getDynamicX402CatalogEntries({ spawner })
-    assert.equal(catalogEntries.length, 64)
-    assert.ok(catalogEntries.some((e) => e.path === '/api/x402/d/orca/swap'))
-
-    // GET /api/x402/discovered surfaces evictedCount, activeCount, and lastEvictedAt
+    // GET /api/x402/discovered reports uncapped: true, activeCount: 110, prunedUnusedCount: 0, lastPrunedAt: null
     const listRes = await handleDynamicX402Route(
       { method: 'GET', headers: {} },
       new URL('https://ftl.holosol.xyz/api/x402/discovered'),
@@ -880,69 +861,56 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     assert.ok(listRes)
     assert.equal(listRes.status, 200)
     const listBody = listRes.body as any
-    assert.equal(listBody.activeCount, 64)
-    assert.equal(listBody.activeCap, 64)
-    assert.equal(listBody.evictedCount, 1)
-    assert.equal(listBody.lastEvictedAt, hotRes.lastEvictedAt)
-    assert.equal(listBody.endpoints.length, 64)
+    assert.equal(listBody.uncapped, true)
+    assert.equal(listBody.activeCount, 110)
+    assert.equal(listBody.count, 110)
+    assert.equal(listBody.prunedUnusedCount, 0)
+    assert.equal(listBody.lastPrunedAt, null)
+    assert.equal(listBody.activeCap, undefined)
+    assert.equal(listBody.maxEndpoints, undefined)
+    assert.equal(listBody.endpoints.length, 110)
+
+    // Per-route PAYMENT-REQUIRED header remains <= 12 KiB even with 110+ active dynamic routes
+    const paywall = createX402Paywall({ publicOrigin: 'https://ftl.holosol.xyz' })
+    const challengeRes = await handleDynamicX402Route(
+      { method: 'POST', headers: { 'content-type': 'application/json' }, rawBody: '' },
+      new URL('https://ftl.holosol.xyz/api/x402/d/marinade/stake-kind-0'),
+      { spawner, paywall },
+    )
+    assert.ok(challengeRes && challengeRes.status === 402)
+    assert.ok(Buffer.byteLength(challengeRes.headers['PAYMENT-REQUIRED'], 'utf8') <= PAYMENT_REQUIRED_HEADER_MAX_BYTES)
   })
 
-  it('12. protects paid (revenueUsdcMicro/settled > 0) and recently-hit (24h) endpoints from LRU eviction', async () => {
+  it('12. prunes ONLY unused 0-hit endpoints past idlePruneMs while protecting paid and recently-hit endpoints', async () => {
     let fakeNow = 1_765_000_000_000
+    const persistPath = makeTmpPersistPath('usage-prune')
     const spawner = createDynamicX402Spawner({
-      persistPath: makeTmpPersistPath('lru-protect'),
+      persistPath,
       now: () => fakeNow,
-      activeCap: 4,
-      evictionGraceMs: 15 * 60_000,
-      recentHitWindowMs: 24 * 60 * 60_000,
+      idlePruneMs: DEFAULT_IDLE_PRUNE_MS, // 6h
+      recentHitWindowMs: 24 * 60 * 60_000, // 24h
       rpcFetch: makeMockRpcFetch(),
       disableDiscoveryPing: true,
       autoLoad: false,
     })
 
-    // Seed 4 endpoints: slot 0 will get a real paid x402 hit, slot 1 gets a recent external hit,
-    // slots 2 & 3 remain cold 0-hit endpoints.
+    // Seed 3 endpoints at T=0: paid-action, recent-hit-action, stale-unused
     spawner.recordComposerDiscovery(
       {
         address: CUSTOM_DEX_PROGRAM,
         recognizedAs: 'jupiter-v6',
         hasPublishedIdl: true,
         instructions: [
-          {
-            name: 'paid_action',
-            nameSource: 'idl',
-            discriminator: [1, 1, 1, 1, 1, 1, 1, 1],
-            accounts: [{ name: 'wallet', signer: true, writable: true }],
-            observedIn: 0, // Lowest discovery activity!
-          },
-          {
-            name: 'recent_hit_action',
-            nameSource: 'idl',
-            discriminator: [2, 2, 2, 2, 2, 2, 2, 2],
-            accounts: [{ name: 'wallet', signer: true, writable: true }],
-            observedIn: 0, // Lowest discovery activity!
-          },
-          {
-            name: 'cold_alpha',
-            nameSource: 'idl',
-            discriminator: [3, 3, 3, 3, 3, 3, 3, 3],
-            accounts: [{ name: 'wallet', signer: true, writable: true }],
-            observedIn: 5,
-          },
-          {
-            name: 'cold_beta',
-            nameSource: 'idl',
-            discriminator: [4, 4, 4, 4, 4, 4, 4, 4],
-            accounts: [{ name: 'wallet', signer: true, writable: true }],
-            observedIn: 6,
-          },
+          { name: 'paid_action', nameSource: 'idl', discriminator: [1, 1, 1, 1, 1, 1, 1, 1], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 0 },
+          { name: 'recent_hit_action', nameSource: 'idl', discriminator: [2, 2, 2, 2, 2, 2, 2, 2], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 0 },
+          { name: 'stale_unused', nameSource: 'idl', discriminator: [3, 3, 3, 3, 3, 3, 3, 3], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 10 },
         ],
       },
       { notifyOrigin: false },
     )
-    assert.equal(spawner.listRecords().length, 4)
+    assert.equal(spawner.listRecords().length, 3)
 
-    // Execute a real paid x402 POST on paid-action -> records settled=1, revenueUsdcMicro>0, lastHitAt
+    // Paid x402 POST on paid-action -> settled=1, revenueUsdcMicro>0, lastHitAt set
     const paywall = createX402Paywall({
       publicOrigin: 'https://ftl.holosol.xyz',
       fetch: makeMockFacilitatorFetch(),
@@ -965,116 +933,119 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     assert.equal(spawner.getRecord('jupiter-v6', 'paid-action')?.settled, 1)
     assert.ok((spawner.getRecord('jupiter-v6', 'paid-action')?.revenueUsdcMicro ?? 0) >= 500)
 
-    // Record an external (non-paid) hit on recent-hit-action
+    // External non-paid hit on recent-hit-action
     spawner.recordEndpointHit('jupiter-v6', 'recent-hit-action', { settled: false, atMs: fakeNow })
-    assert.ok(spawner.getRecord('jupiter-v6', 'recent-hit-action')?.lastHitAt)
 
-    // Advance 2 hours (past 15m grace, well within 24h recent-hit window)
-    fakeNow += 2 * 60 * 60_000
-
-    // Flood with 3 ultra-hot new 0-hit endpoints (observedIn=50 each)
-    const floodRes = spawner.recordComposerDiscovery(
-      {
-        address: MARINADE_PROGRAM,
-        recognizedAs: 'marinade',
-        hasPublishedIdl: true,
-        instructions: [
-          { name: 'hot_one', nameSource: 'idl', discriminator: [10, 1, 1, 1, 1, 1, 1, 1], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 50 },
-          { name: 'hot_two', nameSource: 'idl', discriminator: [10, 2, 2, 2, 2, 2, 2, 2], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 49 },
-          { name: 'hot_three', nameSource: 'idl', discriminator: [10, 3, 3, 3, 3, 3, 3, 3], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 48 },
-        ],
-      },
-      { notifyOrigin: false },
-    )
-
-    // ONLY cold_alpha & cold_beta may be evicted; paid-action & recent-hit-action MUST remain active!
-    assert.equal(spawner.listRecords().length, 4)
-    assert.ok(spawner.getRecord('jupiter-v6', 'paid-action'), 'paid endpoint must never be evicted')
-    assert.ok(spawner.getRecord('jupiter-v6', 'recent-hit-action'), 'recently-hit endpoint must never be evicted')
-    assert.equal(spawner.getRecord('jupiter-v6', 'cold-alpha'), undefined)
-    assert.equal(spawner.getRecord('jupiter-v6', 'cold-beta'), undefined)
-    assert.ok(spawner.getRecord('marinade', 'hot-one'))
-    assert.ok(spawner.getRecord('marinade', 'hot-two'))
-    // 3rd hot newcomer cannot displace paid/recent-hit endpoints so it queues cleanly
-    assert.equal(spawner.getRecord('marinade', 'hot-three'), undefined)
-    assert.equal(floodRes.queuedCount, 1)
-    assert.equal(spawner.getEvictionStats().evictedCount, 2)
-    assert.equal(spawner.getEvictionStats().protectedPaidCount, 1)
-    assert.equal(spawner.getEvictionStats().protectedRecentHitCount, 1)
-
-    // Even 48 hours later (recent-hit expired, cold/new ones stale), paid endpoint STILL survives pruning!
-    fakeNow += 48 * 60 * 60_000
-    spawner.pruneStaleEndpoints({ persist: false })
-    assert.ok(spawner.getRecord('jupiter-v6', 'paid-action'), 'paid endpoint remains protected past 24h')
-  })
-
-  it('13. enforces 15m grace period against thrashing and promotes queued candidates on 6h periodic pruning with persistence', () => {
-    let fakeNow = 1_765_000_000_000
-    const persistPath = makeTmpPersistPath('lru-prune')
-    const spawner = createDynamicX402Spawner({
-      persistPath,
-      now: () => fakeNow,
-      activeCap: 2,
-      evictionGraceMs: 15 * 60_000,
-      stalePruneAgeMs: 6 * 60 * 60_000,
-      disableDiscoveryPing: true,
-      autoLoad: false,
-    })
-
-    // Fill 2 active slots at T=0
+    // At T=5h (< 6h idlePruneMs): add a fresh 0-hit endpoint; nothing should be pruned yet!
+    fakeNow += 5 * 60 * 60_000
     spawner.recordComposerDiscovery(
       {
-        address: CUSTOM_DEX_PROGRAM,
-        recognizedAs: 'jupiter-v6',
-        hasPublishedIdl: true,
-        instructions: [
-          { name: 'early_a', nameSource: 'idl', discriminator: [21, 1, 1, 1, 1, 1, 1, 1], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 3 },
-          { name: 'early_b', nameSource: 'idl', discriminator: [22, 2, 2, 2, 2, 2, 2, 2], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 4 },
-        ],
-      },
-      { notifyOrigin: false },
-    )
-    assert.equal(spawner.listRecords().length, 2)
-
-    // At T=5m (inside 15m grace period), a new candidate must NOT thrash active slots -> waits in candidateQueue
-    fakeNow += 5 * 60_000
-    const earlyRes = spawner.recordComposerDiscovery(
-      {
         address: MARINADE_PROGRAM,
         recognizedAs: 'marinade',
         hasPublishedIdl: true,
         instructions: [
-          { name: 'fresh_waiter', nameSource: 'idl', discriminator: [23, 3, 3, 3, 3, 3, 3, 3], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 2 },
+          { name: 'fresh_unused', nameSource: 'idl', discriminator: [4, 4, 4, 4, 4, 4, 4, 4], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 1 },
         ],
       },
       { notifyOrigin: false },
     )
-    assert.equal(earlyRes.graduated.length, 0)
-    assert.equal(earlyRes.queuedCount, 1)
-    assert.equal(spawner.getEvictionStats().evictedCount, 0)
-    assert.equal(spawner.listCandidates().length, 1)
+    assert.equal(spawner.listRecords().length, 4)
+    assert.equal(spawner.getUsageStats().prunedUnusedCount, 0)
 
-    // Advance 6.5 hours: early_a & early_b are now >= 6h stale 0-hit, fresh_waiter is fresher (6h25m vs 6h30m)
-    fakeNow += 6 * 60 * 60_000 + 25 * 60_000
-    const pruneRes = spawner.pruneStaleEndpoints({ persist: true })
-    assert.equal(pruneRes.prunedCount, 1)
-    assert.equal(pruneRes.promotedCount, 1)
-    assert.deepEqual(pruneRes.evictedKeys, ['jupiter-v6/early-a'])
-    assert.deepEqual(pruneRes.promotedKeys, ['marinade/fresh-waiter'])
-    assert.equal(spawner.getRecord('jupiter-v6', 'early-a'), undefined)
-    assert.ok(spawner.getRecord('marinade', 'fresh-waiter'))
-    assert.equal(spawner.listRecords().length, 2)
+    // At T=6h30m: stale-unused is 6.5h idle 0-hit -> pruned! fresh-unused is only 1.5h old -> kept!
+    // paid-action & recent-hit-action are strictly protected -> kept!
+    fakeNow += 90 * 60_000
+    const prune1 = spawner.pruneUnusedEndpoints({ persist: true })
+    assert.equal(prune1.prunedCount, 1)
+    assert.deepEqual(prune1.prunedKeys, ['jupiter-v6/stale-unused'])
+    assert.equal(prune1.prunedUnusedCount, 1)
+    assert.ok(prune1.lastPrunedAt)
+    assert.equal(spawner.getRecord('jupiter-v6', 'stale-unused'), undefined)
+    assert.ok(spawner.getRecord('marinade', 'fresh-unused'))
+    assert.ok(spawner.getRecord('jupiter-v6', 'paid-action'))
+    assert.ok(spawner.getRecord('jupiter-v6', 'recent-hit-action'))
 
-    // Verify eviction counters & promoted endpoint survive atomic persistence reload
+    // At T=48h: fresh-unused is now > 6h idle 0-hit -> pruned; paid-action & recent-hit-action (callsServed>0) NEVER pruned!
+    fakeNow += 42 * 60 * 60_000
+    const prune2 = spawner.pruneUnusedEndpoints({ persist: true })
+    assert.equal(prune2.prunedCount, 1)
+    assert.deepEqual(prune2.prunedKeys, ['marinade/fresh-unused'])
+    assert.equal(prune2.prunedUnusedCount, 2)
+    assert.ok(spawner.getRecord('jupiter-v6', 'paid-action'), 'paid endpoint must never be pruned')
+    assert.ok(spawner.getRecord('jupiter-v6', 'recent-hit-action'), 'hit endpoint must never be pruned')
+
+    // Verify prunedUnusedCount & lastPrunedAt survive atomic reload
     const reloaded = createDynamicX402Spawner({
       persistPath,
       now: () => fakeNow,
-      activeCap: 2,
       disableDiscoveryPing: true,
       autoLoad: true,
     })
-    assert.ok(reloaded.getRecord('marinade', 'fresh-waiter'))
-    assert.equal(reloaded.getEvictionStats().evictedCount, 1)
-    assert.equal(reloaded.getEvictionStats().lastEvictedAt, pruneRes.lastEvictedAt)
+    assert.equal(reloaded.getUsageStats().prunedUnusedCount, 2)
+    assert.equal(reloaded.getUsageStats().lastPrunedAt, prune2.lastPrunedAt)
+    assert.ok(reloaded.getRecord('jupiter-v6', 'paid-action'))
+  })
+
+  it('13. promotes legacy persisted candidateQueue entries immediately on boot and strips dead fomox402 entries', () => {
+    const persistPath = makeTmpPersistPath('boot-promote')
+    const baseSpawner = createDynamicX402Spawner({
+      persistPath,
+      disableDiscoveryPing: true,
+      autoLoad: false,
+    })
+    baseSpawner.recordComposerDiscovery(
+      {
+        address: MARINADE_PROGRAM,
+        recognizedAs: 'marinade',
+        hasPublishedIdl: true,
+        instructions: [
+          { name: 'active_one', nameSource: 'idl', discriminator: [31, 1, 1, 1, 1, 1, 1, 1], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 2 },
+          { name: 'queued_one', nameSource: 'idl', discriminator: [32, 2, 2, 2, 2, 2, 2, 2], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 2 },
+        ],
+      },
+      { notifyOrigin: false },
+    )
+
+    // Craft a legacy v3 file with `candidateQueue`, `evictedCount`, and a dead `fomox402` record
+    const saved = JSON.parse(fs.readFileSync(persistPath, 'utf8'))
+    const activeOne = saved.endpoints.find((e: any) => e.actionSlug === 'active-one')
+    const queuedOne = saved.endpoints.find((e: any) => e.actionSlug === 'queued-one')
+    const deadLegacy = {
+      ...activeOne,
+      key: 'stars-war-fomo3-d-fomox402/ix-0-6f940c76',
+      id: 'd-stars-war-fomo3-d-fomox402-ix-0',
+      path: '/api/x402/d/stars-war-fomo3-d-fomox402/ix-0-6f940c76',
+      programSlug: 'stars-war-fomo3-d-fomox402',
+      actionSlug: 'ix-0-6f940c76',
+      summary: 'Build Stars War Fomo3 D Fomox402 ix 0 Solana tx',
+    }
+    fs.writeFileSync(
+      persistPath,
+      JSON.stringify({
+        version: 3,
+        evictedCount: 7,
+        lastEvictedAt: '2026-12-13T10:00:00.000Z',
+        endpoints: [activeOne, deadLegacy],
+        candidateQueue: [queuedOne],
+      }),
+      'utf8',
+    )
+
+    // Boot fresh spawner: queuedOne MUST promote immediately to active, deadLegacy MUST be purged!
+    const migrated = createDynamicX402Spawner({
+      persistPath,
+      disableDiscoveryPing: true,
+      autoLoad: true,
+    })
+    assert.ok(migrated.getRecord('marinade', 'active-one'))
+    assert.ok(migrated.getRecord('marinade', 'queued-one'), 'legacy candidateQueue must promote immediately on boot')
+    assert.equal(migrated.getRecord('stars-war-fomo3-d-fomox402', 'ix-0-6f940c76'), undefined)
+    assert.equal(migrated.listRecords().length, 2)
+    assert.equal(migrated.getUsageStats().prunedUnusedCount, 7)
+    assert.equal(migrated.getUsageStats().lastPrunedAt, '2026-12-13T10:00:00.000Z')
+    // Disk file was rewritten cleanly without fomox402 or candidateQueue
+    const rewritten = fs.readFileSync(persistPath, 'utf8')
+    assert.ok(!rewritten.includes('fomox402'))
+    assert.ok(!rewritten.includes('candidateQueue'))
   })
 })
