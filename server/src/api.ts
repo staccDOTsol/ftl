@@ -672,7 +672,7 @@ export function startApi(port: number) {
     startResearch()
     if (process.env.FTL_DISABLE_STARTUP_SWEEP !== '1') {
       const runSweep = () => {
-        x402Spawner.sweep({ ...x402DynamicDeps, maxPrograms: 8 }).catch(() => {})
+        x402Spawner.runOpportunisticSweep({ ...x402DynamicDeps, maxPrograms: 8 }).catch(() => {})
       }
       setTimeout(runSweep, 12_000).unref()
       const tSweep = setInterval(runSweep, 10 * 60_000)
