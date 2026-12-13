@@ -331,6 +331,8 @@ export function buildPaymentRequiredChallenge(
     }
   }
 
+  const TARGET_HEADER_BYTES = 8_192
+
   // Pass 1: Full spec input/output schemas & examples
   const full = encode({
     x402Version: 2,
@@ -347,7 +349,7 @@ export function buildPaymentRequiredChallenge(
       ),
     },
   })
-  if (full.headerBytes <= PAYMENT_REQUIRED_HEADER_MAX_BYTES) return full
+  if (full.headerBytes <= TARGET_HEADER_BYTES) return full
 
   // Pass 2: Strip verbose schema prose from output/input schemas
   const compactSchemas = encode({
@@ -365,7 +367,7 @@ export function buildPaymentRequiredChallenge(
       ),
     },
   })
-  if (compactSchemas.headerBytes <= PAYMENT_REQUIRED_HEADER_MAX_BYTES) return compactSchemas
+  if (compactSchemas.headerBytes <= TARGET_HEADER_BYTES) return compactSchemas
 
   // Pass 3: Keep input schema/example intact, compact output schema & example
   const compactOutput = encode({
@@ -383,9 +385,9 @@ export function buildPaymentRequiredChallenge(
       ),
     },
   })
-  if (compactOutput.headerBytes <= PAYMENT_REQUIRED_HEADER_MAX_BYTES) return compactOutput
+  if (compactOutput.headerBytes <= TARGET_HEADER_BYTES) return compactOutput
 
-  // Pass 4: Hard guarantee <= 12,288 B even for extreme specs
+  // Pass 4: Hard guarantee <= 12,288 B (and <= 8,192 B for standard specs)
   return encode({
     x402Version: 2,
     error: errorText,

@@ -263,6 +263,8 @@ function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>):
     '## Live URLs',
     '- App: https://ftl.holosol.xyz (mirror: https://ftl.lping.fun)',
     '- Atomic Composer UI: https://ftl.holosol.xyz/composer',
+    '- Live Telemetry & Outside-Payer Pulse: https://holosol.xyz/pulse',
+    '- On-Chain Token-2022 x402 Mint (HX402): CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D (https://holosol.xyz/api/x402/t22/CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D)',
     '- RPC Infrastructure: https://holosol.xyz (x402 SuperRPC, Official MCP xyz.holosol/superrpc)',
     '',
     '## Mainnet Atomic Composer (lp-zap v4)',

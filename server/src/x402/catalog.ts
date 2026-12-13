@@ -1262,6 +1262,9 @@ export function buildWellKnownX402(options?: X402CatalogOptions) {
       agentJson: `${cfg.origin}/.well-known/agent.json`,
       llmsTxt: `${cfg.origin}/llms.txt`,
       holosolX402: `${cfg.holosolOrigin}/.well-known/x402.json`,
+      pulse: `${cfg.holosolOrigin}/pulse`,
+      hx402Mint: 'CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D',
+      hx402Decode: `${cfg.holosolOrigin}/api/x402/t22/CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D`,
     },
   }
 }
@@ -1362,12 +1365,14 @@ export function buildOpenApiSpec(options?: X402CatalogOptions) {
       contact: {
         url: cfg.origin,
       },
-      'x-guidance': `Pay per call over x402 v2 (0 SOL gas Solana USDC via PayAI, Kobaru, or Ultravioleta -> PAYMENT-REQUIRED / PAYMENT-SIGNATURE) or reuse a Holosol Zero-SDK session via X-Holosol-Session (minted at ${cfg.holosolOrigin}/x402/claim). All tx builders return unsigned v0 transactions.`,
+      'x-guidance': `Pay per call over x402 v2 (0 SOL gas Solana USDC via PayAI, Kobaru, or Ultravioleta, or Base eip155:8453 USDC via PayAI -> PAYMENT-REQUIRED / PAYMENT-SIGNATURE) or reuse a Holosol Zero-SDK session via X-Holosol-Session (minted at ${cfg.holosolOrigin}/x402/claim). Live telemetry: ${cfg.holosolOrigin}/pulse. On-chain T22 HX402 mint: CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D. All tx builders return unsigned v0 transactions.`,
       'x-x402': {
         version: 2,
         discoveryUrl: `${cfg.origin}/.well-known/x402.json`,
         mcpUrl: `${cfg.origin}/mcp`,
         claimEndpoint: `${cfg.holosolOrigin}/x402/claim`,
+        pulseUrl: `${cfg.holosolOrigin}/pulse`,
+        hx402Mint: 'CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D',
         lpZapProgramId: cfg.lpZapProgramId,
         venuesCount: cfg.venuesCount,
         facilitators: cfg.facilitators.map(f => f.name),
@@ -1510,9 +1515,13 @@ export function buildMcpManifest(options?: X402CatalogOptions) {
 
 export function buildAgentCard(options?: X402CatalogOptions) {
   const cfg = resolveOptions(options)
+  const MAX_CARD_SKILLS = 32
+  const selectedEndpoints = cfg.endpoints.slice(0, MAX_CARD_SKILLS)
   return {
+    protocolVersion: '0.3.0',
+    preferredTransport: 'HTTP+JSON',
     name: 'FTL Atomic LP & Composer Agent',
-    description: `Real-time ${cfg.venuesCount}-DEX Solana LP firehose, non-custodial mainnet lp-zap v4 atomic composer (${cfg.lpZapProgramId}, ${LP_ZAP_FEE_BPS} bp), and specialized x402 v2 Solana DeFi micro-APIs powered by Holosol.`,
+    description: `Real-time ${cfg.venuesCount}-DEX Solana LP firehose, non-custodial mainnet lp-zap v4 atomic composer (${cfg.lpZapProgramId}, ${LP_ZAP_FEE_BPS} bp), and specialized x402 v2 Solana + Base DeFi micro-APIs powered by Holosol.`,
     url: cfg.origin,
     version: CATALOG_VERSION,
     provider: {
@@ -1520,6 +1529,12 @@ export function buildAgentCard(options?: X402CatalogOptions) {
       url: cfg.holosolOrigin,
     },
     documentationUrl: `${cfg.origin}/llms.txt`,
+    pulseUrl: `${cfg.holosolOrigin}/pulse`,
+    hx402Token: {
+      symbol: 'HX402',
+      mint: 'CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D',
+      decodeUrl: `${cfg.holosolOrigin}/api/x402/t22/CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D`,
+    },
     capabilities: {
       streaming: true,
       pushNotifications: false,
@@ -1527,6 +1542,26 @@ export function buildAgentCard(options?: X402CatalogOptions) {
     },
     defaultInputModes: ['application/json'],
     defaultOutputModes: ['application/json'],
+    securitySchemes: {
+      x402V2: {
+        type: 'apiKey',
+        in: 'header',
+        name: 'PAYMENT-SIGNATURE',
+        description: 'x402 v2 payment signature (Solana USDC gasless via PayAI/Kobaru/Ultravioleta or Base eip155:8453 USDC via PayAI).',
+      },
+      holosolSession: {
+        type: 'apiKey',
+        in: 'header',
+        name: 'X-Holosol-Session',
+        description: `Zero-SDK session token minted at ${cfg.holosolOrigin}/x402/claim.`,
+      },
+      bearerAuth: {
+        type: 'http',
+        scheme: 'bearer',
+        description: 'Holosol session or fleet bearer token.',
+      },
+    },
+    security: [{ x402V2: [] }, { holosolSession: [] }, { bearerAuth: [] }],
     authentication: {
       schemes: ['x402-v2', 'zero-sdk-plain-url', 'Bearer'],
       x402Manifest: `${cfg.origin}/.well-known/x402.json`,
@@ -1535,8 +1570,10 @@ export function buildAgentCard(options?: X402CatalogOptions) {
       mcpManifest: `${cfg.origin}/.well-known/mcp.json`,
       mcpEndpoint: `${cfg.origin}/mcp`,
       claimEndpoint: `${cfg.holosolOrigin}/x402/claim`,
+      pulseUrl: `${cfg.holosolOrigin}/pulse`,
       acceptedAssets: [
         'Solana USDC (0 SOL gas via PayAI, Kobaru, Ultravioleta)',
+        'Base eip155:8453 USDC (gasless EIP-3009 via PayAI)',
         'Holosol Zero-SDK X-Holosol-Session (funded via SOL, USDC, USDT, USDG)',
       ],
     },
@@ -1555,11 +1592,13 @@ export function buildAgentCard(options?: X402CatalogOptions) {
       solanaUsdgAta: SOLANA_USDG_ATA,
       evmTreasury: EVM_TREASURY,
     },
-    skills: cfg.endpoints.map(ep => ({
+    totalSkillsCount: cfg.endpoints.length,
+    dynamicCatalogUrl: `${cfg.origin}/api/x402/discovered`,
+    skills: selectedEndpoints.map(ep => ({
       id: ep.id,
       name: normalizePaySummary(ep.summary, ep.id),
       description: ep.description,
-      tags: ep.tags,
+      tags: ep.tags.length ? ep.tags.slice(0, 5) : ['solana', 'x402'],
       inputModes: ['application/json'],
       outputModes: ['application/json'],
       endpoint: `${cfg.origin}${ep.path}`,
