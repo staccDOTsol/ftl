@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useLive } from '@/lib/live'
 import { useLiveResource } from '@/lib/use-live-resource'
 import { useNow } from '@/lib/useNow'
-import { activityBuckets, rankTokens, recentEvents, type MarketChain, type MarketSort } from '@/lib/market-model'
+import { activityBuckets, liveWalletLeaders, rankTokensWithVenues, recentEvents, tokenKey, type MarketChain, type MarketSort } from '@/lib/market-model'
 import { ago, pct, short, usd, usdOf } from '@/lib/format'
 import type { Flag, Post, TokenSummary, WalletSummary } from '@/lib/types'
 import { FLAG } from '@/theme'
@@ -28,33 +28,22 @@ export default function Discover({ signals = false }: { signals?: boolean }) {
   const resource = useLiveResource<TokenSummary[]>(`/api/tokens/hot?hours=${hours}&limit=100`, 30_000)
   const venueCatalog = useLiveResource<{ count: number; venues: { venue: string }[] }>('/api/venues/solana', 300_000)
 
-  const liveVenues = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const event of live.events) {
-      if (chain !== 'all' && event.chain !== chain) continue
-      if (!event.venue) continue
-      counts.set(event.venue, (counts.get(event.venue) ?? 0) + 1)
-    }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 14)
-  }, [live.events, chain])
+  const board = useMemo(
+    () => rankTokensWithVenues(resource.data ?? [], live.tokens.values(), live.events, chain, sort, now - hours * 3600_000),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [resource.data, live.tokens, live.tokenTick, live.events, chain, sort, now, hours],
+  )
 
+  const liveVenues = useMemo(() => board.venueCounts.slice(0, 14), [board.venueCounts])
   const totalDexCount = venueCatalog.data?.count ?? liveVenues.length
 
-  const venueTokens = useMemo(() => {
-    if (venueFilter === 'all') return null
-    const set = new Set<string>()
-    for (const event of live.events) {
-      if (event.venue === venueFilter && event.token) set.add(`${event.chain}:${event.token}`)
-    }
-    return set
-  }, [live.events, venueFilter])
+  const venueTokenSet = venueFilter === 'all' ? null : (board.venueTokens.get(venueFilter) ?? null)
 
-  const ranked = useMemo(() => rankTokens(resource.data ?? [], live.tokens.values(), chain, sort, now - hours * 3600_000)
-    .filter(token => (flag === 'all' || token.flags.includes(flag))
-      && (!venueTokens || venueTokens.has(`${token.chain}:${token.address}`))
-      && (!query.trim() || `${token.symbol ?? ''} ${token.name ?? ''} ${token.address}`.toLowerCase().includes(query.trim().toLowerCase()))),
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  [resource.data, live.tokens, live.tokenTick, chain, sort, now, hours, flag, query, venueTokens])
+  const ranked = useMemo(() => board.tokens.filter(token =>
+    (flag === 'all' || token.flags.includes(flag))
+    && (!venueTokenSet || venueTokenSet.has(tokenKey(token)))
+    && (!query.trim() || `${token.symbol ?? ''} ${token.name ?? ''} ${token.address}`.toLowerCase().includes(query.trim().toLowerCase()))),
+  [board.tokens, flag, venueTokenSet, query])
 
   const spotlight = ranked.find(token => token.chain === 'solana' && token.fundedPools > 0 && !token.flags.includes('honeypot_fee'))
     ?? ranked.find(token => token.chain === 'solana')
@@ -82,7 +71,7 @@ export default function Discover({ signals = false }: { signals?: boolean }) {
           </div>
           {liveVenues.length > 0 ? <div className="lq-venue-strip" role="group" aria-label="Filter by DEX venue">
             <button type="button" className={`lq-venue-badge is-interactive ${venueFilter === 'all' ? 'is-active' : ''}`} onClick={() => setVenueFilter('all')} aria-pressed={venueFilter === 'all'}>
-              <i /><span>All DEXs</span><b>{liveVenues.length}</b>
+              <i /><span>All DEXs</span><b>{board.tokens.length}</b>
             </button>
             {liveVenues.map(([slug, count]) => <VenueBadge key={slug} slug={slug} count={count} active={venueFilter === slug} onClick={() => setVenueFilter(current => current === slug ? 'all' : slug)} />)}
           </div> : null}
@@ -107,7 +96,8 @@ export default function Discover({ signals = false }: { signals?: boolean }) {
         </section>
       </div>
       <aside className="lq-market-rail">
-        <ActivityFeed compact chain={chain} venueFilter={venueFilter === 'all' ? undefined : venueFilter} limit={12} onExpand={() => setView('activity')} />
+        <ActivityFeed compact chain={chain} venueFilter={venueFilter === 'all' ? undefined : venueFilter} limit={8} onExpand={() => setView('activity')} />
+        <LeadersPreview chain={chain} />
       </aside>
     </div>
   </div></div>
@@ -166,13 +156,25 @@ function TokenSpotlight({ token }: { token: TokenSummary }) {
   </section>
 }
 
-export function LeadersPreview() {
+export function LeadersPreview({ chain = 'all' }: { chain?: MarketChain }) {
+  const live = useLive()
   const resource = useLiveResource<WalletSummary[]>('/api/leaderboard/wallets?min=2', 30_000, true)
+  const fallback = useMemo(() => liveWalletLeaders(live.events, chain, 5), [live.events, chain])
+  const rows = resource.data && resource.data.length > 0
+    ? resource.data.filter(w => chain === 'all' || w.chain === chain).slice(0, 4)
+    : fallback.slice(0, 4)
+  if (!rows.length) return null
   return <section className="lq-panel lq-leaders-preview">
-    <header className="lq-panel-header"><h2><Icon name="trophy" size={15} />Top LPs</h2><AppLink href="/leaders" className="lq-text-link" label="Leaderboard">All <Icon name="arrow" size={14} /></AppLink></header>
-    {resource.error && !resource.data ? <Notice onRetry={() => void resource.refresh()}>Reconnecting</Notice> : null}
-    {resource.data?.slice(0, 4).map((wallet, index) => <div className="lq-mini-leader" key={`${wallet.chain}:${wallet.address}`}><span className={`lq-medal lq-medal-${index}`}>{index + 1}</span><AppLink href={`/wallet/${wallet.chain}/${wallet.address}`}><strong>{wallet.label || short(wallet.address)}</strong><small>{pct(wallet.hitRate)} · {wallet.tokens} early</small></AppLink><span className="lq-leader-hits">{wallet.hits}<small>hits</small></span><FollowButton kind="wallet" chain={wallet.chain} address={wallet.address} compact /></div>)}
-    {resource.data?.length === 0 ? <Placeholder title="Tracking LPs…" /> : null}
+    <header className="lq-panel-header"><h2><Icon name="trophy" size={15} />Top LPs</h2><LiveBadge compact /></header>
+    {rows.map((wallet, index) => <div className="lq-mini-leader" key={`${wallet.chain}:${wallet.address}`}>
+      <span className={`lq-medal lq-medal-${index}`}>{index + 1}</span>
+      <AppLink href={`/wallet/${wallet.chain}/${wallet.address}`}>
+        <strong>{wallet.label || short(wallet.address)}</strong>
+        <small>{wallet.adds + wallet.inits} adds · {wallet.tokens} tokens · {pct(wallet.hitRate)}</small>
+      </AppLink>
+      <span className="lq-leader-hits">{wallet.hits}<small>{resource.data?.length ? 'hits' : 'adds'}</small></span>
+      <FollowButton kind="wallet" chain={wallet.chain} address={wallet.address} compact />
+    </div>)}
   </section>
 }
 
@@ -188,6 +190,6 @@ export function CallsRoom() {
   return <div className="lq-calls-room">
     {resource.error ? <Notice onRetry={() => void resource.refresh()}>Retry calls</Notice> : null}
     {posts.map(post => <PostItem key={post.id} p={post} now={now} showToken />)}
-    {!posts.length && !resource.loading ? <Placeholder title="No calls yet" action={<AppLink href="/signals" className="lq-button">Signals <Icon name="arrow" size={14} /></AppLink>} /> : null}
+    {!posts.length && !resource.loading ? <Placeholder title="No calls yet" /> : null}
   </div>
 }

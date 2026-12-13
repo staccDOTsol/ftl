@@ -22,6 +22,7 @@ export function NavBar({ state, navigation }: BottomTabBarProps) {
   const liveItems = [
     { key: 'live', label: 'Live', glyph: '◉', focused: state.routes[state.index]?.name === 'index', go: () => navigation.navigate('index' as never) },
     { key: 'zap', label: 'Zap', glyph: '⚡', focused: false, go: () => router.push('/swap') },
+    { key: 'composer', label: 'Composer', glyph: '⌘', focused: false, go: () => router.push('/composer') },
     { key: 'holdings', label: 'Holdings', glyph: '◈', focused: false, go: () => router.push('/holdings') },
   ]
 

@@ -17,6 +17,7 @@ const HoldingsWallet = lazy(() => import('./HoldingsWallet.web'))
 const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: '/', label: 'Live', icon: 'discover' },
   { href: '/swap', label: 'Zap', icon: 'earn' },
+  { href: '/composer', label: 'Composer', icon: 'compose' },
   { href: '/holdings', label: 'Holdings', icon: 'wallet' },
 ]
 

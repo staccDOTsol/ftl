@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
+import { useLive } from '@/lib/live'
 import { useLiveResource } from '@/lib/use-live-resource'
 import { pct, short } from '@/lib/format'
 import type { CallerSummary, WalletSummary } from '@/lib/types'
-import type { MarketChain } from '@/lib/market-model'
+import { liveWalletLeaders, type MarketChain } from '@/lib/market-model'
 import { ActivityFeed } from './ActivityFeed.web'
 import { AppLink, Avatar, Choice, FollowButton, Icon, LiveBadge, Notice, Placeholder } from './MarketUI.web'
 
@@ -12,11 +13,13 @@ export default function Leaderboard() {
   const [chain, setChain] = useState<MarketChain>('solana')
   const [order, setOrder] = useState<Order>('hits')
   const [query, setQuery] = useState('')
+  const live = useLive()
   const wallets = useLiveResource<WalletSummary[]>('/api/leaderboard/wallets?min=2', 30_000, true)
   const callers = useLiveResource<CallerSummary[]>('/api/leaderboard/callers', 30_000, true)
   const [heldWallets, setHeldWallets] = useState<WalletSummary[] | null>(null)
-  const ranked = useMemo(() => (wallets.data ?? []).filter(wallet => (chain === 'all' || wallet.chain === chain) && `${wallet.label ?? ''} ${wallet.address}`.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => (order === 'rate' ? b.hitRate - a.hitRate : order === 'entries' ? b.tokens - a.tokens : b.hits - a.hits) || b.hits - a.hits || b.tokens - a.tokens), [wallets.data, chain, order, query])
+  const walletSource = useMemo(() => (wallets.data && wallets.data.length > 0 ? wallets.data : liveWalletLeaders(live.events, chain, 40)), [wallets.data, live.events, chain])
+  const ranked = useMemo(() => walletSource.filter(wallet => (chain === 'all' || wallet.chain === chain) && `${wallet.label ?? ''} ${wallet.address}`.toLowerCase().includes(query.toLowerCase()))
+    .sort((a, b) => (order === 'rate' ? b.hitRate - a.hitRate : order === 'entries' ? b.tokens - a.tokens : b.hits - a.hits) || b.hits - a.hits || b.tokens - a.tokens), [walletSource, chain, order, query])
   const people = useMemo(() => [...(callers.data ?? [])].filter(caller => `${caller.profile.handle ?? ''} ${caller.profile.pubkey}`.toLowerCase().includes(query.toLowerCase())).sort((a, b) => (order === 'rate' ? b.hitRate - a.hitRate : order === 'entries' ? b.calls - a.calls : b.hits - a.hits) || b.hits - a.hits), [callers.data, order, query])
   const leader = ranked[0]
   const source = kind === 'wallets' ? wallets : callers

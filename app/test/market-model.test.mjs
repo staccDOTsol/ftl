@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { activityBuckets, rankTokens, recentEvents } from '../src/lib/market-model.ts'
+import { activityBuckets, liveWalletLeaders, rankTokens, rankTokensWithVenues, recentEvents, tokenKey } from '../src/lib/market-model.ts'
 import { composerFeeLabel } from '../src/lib/solana-trade.ts'
 
 const token = (address, properties = {}) => ({ chain: 'solana', address, pools: 1, fundedPools: 1, lpWallets: 2, events: 1, lastTs: 1000, score: 10, flags: [], firstPoolTs: 900, launchedTs: null, launchVenue: null, graduatedTs: null, ...properties })
@@ -48,4 +48,35 @@ test('per-hop fees and atomic execution are claimed only for a composed quote', 
   assert.equal(composerFeeLabel({ composed: true, hops: 2 }), 'Fee not reported')
   assert.equal(composerFeeLabel({ composed: true, hops: 2, composerFeeBps: -10 }), 'Fee not reported')
   assert.equal(composerFeeLabel({ composed: true, hops: 9, composerFeeBps: 10 }), null)
+})
+
+test('venue pill counts always equal the exact filtered rows even for feed-only tokens', () => {
+  const snapshot = [token('mintA', { symbol: 'ALPHA', score: 50, lastTs: 1000 })]
+  const events = [
+    event('e1', { token: 'mintA', venue: 'meteora-damm-v2', pool: 'poolA', wallet: 'wallet1', flags: [], ts: 1000 }),
+    event('e2', { token: 'mintDual', venue: 'raydium-launchlab', kind: 'launch', pool: 'poolDual', wallet: 'wallet2', tokenMeta: { symbol: 'DUAL' }, flags: [], ts: 1100 }),
+  ]
+  const board = rankTokensWithVenues(snapshot, [], events, 'solana', 'hot', 0)
+  const launchlabPill = board.venueCounts.find(([v]) => v === 'raydium-launchlab')
+  assert.deepEqual(launchlabPill, ['raydium-launchlab', 1])
+  const filtered = board.tokens.filter(t => board.venueTokens.get('raydium-launchlab')?.has(tokenKey(t)))
+  assert.equal(filtered.length, 1)
+  assert.equal(filtered[0].address, 'mintDual')
+  assert.equal(filtered[0].symbol, 'DUAL')
+})
+
+test('liveWalletLeaders aggregates active LP wallets from feed events when leaderboard is empty', () => {
+  const events = [
+    event('w1', { token: 'mintA', wallet: 'lp1', kind: 'liq_add', ts: 1000 }),
+    event('w2', { token: 'mintB', wallet: 'lp1', kind: 'pool_init', ts: 1100 }),
+    event('w3', { token: 'mintA', wallet: 'lp2', kind: 'liq_add', ts: 1200 }),
+    event('w4', { token: 'mintC', wallet: 'lp2', kind: 'liq_remove', ts: 1300 }),
+  ]
+  const leaders = liveWalletLeaders(events, 'solana')
+  assert.equal(leaders.length, 2)
+  assert.equal(leaders[0].address, 'lp1')
+  assert.equal(leaders[0].adds + leaders[0].inits, 2)
+  assert.equal(leaders[0].tokens, 2)
+  assert.equal(leaders[1].address, 'lp2')
+  assert.equal(leaders[1].removes, 1)
 })
