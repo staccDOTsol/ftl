@@ -106,7 +106,7 @@ const x402Router = createX402Router(FTL_X402_ENDPOINTS, {
   services: x402Services,
 })
 const HEADLINER_SEED_PROGRAMS = [
-  'Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7', // Stars War FOMO3D ($fomox402)
+  'Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7', // Stars War (Last-Bidder-Wins)
   'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY', // toroSOL Sanctum StakePool
   'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', // toroSOL Orca CLMM (3m5V1Ufe...)
 ]

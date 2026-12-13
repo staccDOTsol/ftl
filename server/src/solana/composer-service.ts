@@ -79,7 +79,7 @@ const CORE_RECOGNIZED_PROGRAMS: Record<string, string> = {
   ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: 'Associated Token',
   MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr: 'SPL Memo',
   JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: 'Jupiter v6',
-  Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7: 'Stars War FOMO3D (fomox402)',
+  Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7: 'Stars War (Last-Bidder-Wins)',
   SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY: 'Sanctum StakePool (toroSOL LST)',
 }
 

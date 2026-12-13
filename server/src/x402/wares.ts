@@ -65,7 +65,7 @@ const FALLBACK_ACTIVE_GAMES: ActiveGameParlayEntry[] = [
     x402Endpoint: 'https://starswar.holosol.xyz/api/x402/game/snipe-bid',
     verifyCurl: "curl -s 'https://holosol.xyz/api/x402/arena'",
     expectedValueBps: 20,
-    activeGameState: { programId: 'Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7', token2022Mint: 'GezJEsABGEmZVoXsDKHCCwYvxGPhQFk4hd91MchYQZaM' },
+    activeGameState: { programId: 'Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7', denomination: 'SOL/toroSOL' },
     equilibrium: { strategy: 'BUY_MANY_KEYS_EARLY_DIVIDEND_EQUILIBRIUM' },
   },
   {
