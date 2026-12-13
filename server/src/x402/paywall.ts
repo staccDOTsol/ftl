@@ -58,6 +58,22 @@ const DEFAULT_SESSION_TIMEOUT_MS = 6_000
 const DEFAULT_SESSION_CACHE_TTL_MS = 15_000
 const MAX_SESSION_CACHE_ENTRIES = 1_024
 const MAX_REPLAY_ENTRIES = 10_000
+const DEFAULT_TRIAL_LIMIT_PER_IP = 3
+const DEFAULT_TRIAL_WINDOW_MS = 24 * 60 * 60 * 1000
+const MAX_TRIAL_IP_ENTRIES = 10_000
+const SCANNER_UA_RE = /x402scan|pay\/|solana-pay|bazaar|coinbase|cdp-|scanner|checkdiscovery|discoverability/i
+export const DEFAULT_TRIAL_ELIGIBLE_PATHS: readonly string[] = Object.freeze([
+  '/api/x402/pools/hot',
+  '/api/x402/wallets/top-lps',
+  '/api/x402/holdings/xray',
+  '/api/x402/token/safety',
+  '/api/x402/idl/decode',
+  '/api/x402/composer/learn',
+  '/api/x402/composer/diagnose',
+  '/api/x402/game/copy-lp',
+  '/api/x402/game/fee-sniper',
+  '/api/x402/game/kelly-lp',
+])
 const SESSION_TOKEN_RE = /^[A-Za-z0-9._-]{8,256}$/
 const BASE58_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
 const INTEGER_DIGITS_RE = /^\d+$/
@@ -71,6 +87,9 @@ const EXPOSE_HEADERS = [
   'X-FTL-X402-Endpoint',
   'X-FTL-X402-Price-Usdc-Micro',
   'X-FTL-X402-Facilitator',
+  'X-FTL-Trial',
+  'X-FTL-Trial-Remaining',
+  'X-FTL-Zero-SDK-Claim',
 ].join(', ')
 
 function sha256Hex(value: string): string {
@@ -866,12 +885,73 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
   const settleBeforeHandler = options.settleBeforeHandler ?? false
   const now = options.now ?? Date.now
   const services = options.services
+  const trialLimitPerIp = Math.max(0, Math.floor(options.trialLimitPerIp ?? DEFAULT_TRIAL_LIMIT_PER_IP))
+  const trialWindowMs = Math.max(60_000, options.trialWindowMs ?? DEFAULT_TRIAL_WINDOW_MS)
+  const trialEligiblePaths = new Set(
+    (options.trialEligiblePaths ?? DEFAULT_TRIAL_ELIGIBLE_PATHS).map((p) => p.replace(/\/+$/, '')),
+  )
 
   let startedAt = new Date(now()).toISOString()
   const statsMap = new Map<string, MutableEndpointStats>()
   const sessionCache = new Map<string, { valid: boolean; creditsRemaining?: number; expiresAt: number }>()
   const settledReplaySet = new Set<string>()
   const inFlightPayloadSet = new Set<string>()
+  const trialByIpHash = new Map<string, number[]>()
+
+  function extractClientIpHash(
+    headers: Record<string, string | string[] | undefined>,
+    remoteAddress?: string,
+  ): string {
+    const cfIp = getHeader(headers, 'cf-connecting-ip')
+    const xff = getHeader(headers, 'x-forwarded-for')?.split(',')[0]?.trim()
+    const realIp = getHeader(headers, 'x-real-ip')
+    const rawIp = cfIp || xff || realIp || (remoteAddress ?? '').trim() || 'unknown'
+    return sha256Hex(`ftl-trial:${rawIp}`).slice(0, 20)
+  }
+
+  function isTrialBlockedByHeaders(headers: Record<string, string | string[] | undefined>): boolean {
+    const force402 = (getHeader(headers, 'x-holosol-force-402') ?? '').toLowerCase()
+    if (force402 === '1' || force402 === 'true') return true
+    const ua = getHeader(headers, 'user-agent') ?? ''
+    if (ua && SCANNER_UA_RE.test(ua)) return true
+    if (
+      getHeader(headers, 'authorization') ||
+      getHeader(headers, 'x-holosol-fleet-token') ||
+      getHeader(headers, 'x-holosol-session') ||
+      getHeader(headers, 'x-holosol-session-url') ||
+      getHeader(headers, 'payment-signature') ||
+      getHeader(headers, 'x-payment')
+    ) {
+      return true
+    }
+    return false
+  }
+
+  function reserveTrialCredit(ipHash: string): { granted: boolean; remaining: number } {
+    if (trialLimitPerIp <= 0) return { granted: false, remaining: 0 }
+    const t = now()
+    const cutoff = t - trialWindowMs
+    const existing = (trialByIpHash.get(ipHash) ?? []).filter((ts) => ts > cutoff)
+    if (existing.length >= trialLimitPerIp) {
+      trialByIpHash.set(ipHash, existing)
+      return { granted: false, remaining: 0 }
+    }
+    if (!trialByIpHash.has(ipHash) && trialByIpHash.size >= MAX_TRIAL_IP_ENTRIES) {
+      const oldest = trialByIpHash.keys().next().value
+      if (oldest !== undefined) trialByIpHash.delete(oldest)
+    }
+    existing.push(t)
+    trialByIpHash.set(ipHash, existing)
+    return { granted: true, remaining: Math.max(0, trialLimitPerIp - existing.length) }
+  }
+
+  function refundTrialCredit(ipHash: string): void {
+    const existing = trialByIpHash.get(ipHash)
+    if (!existing || !existing.length) return
+    existing.pop()
+    if (existing.length === 0) trialByIpHash.delete(ipHash)
+    else trialByIpHash.set(ipHash, existing)
+  }
 
   function getOrCreateStats(spec: X402EndpointSpec): MutableEndpointStats {
     let row = statsMap.get(spec.id)
@@ -1106,6 +1186,12 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
           status: 402,
           message: errorMessage,
           zeroSdkClaimEndpoint: HOLOSOL_CLAIM_URL,
+          zeroSdkUnlock: {
+            claimUrl: HOLOSOL_CLAIM_URL,
+            how: 'Send SOL/USDC/USDT/USDG on Solana or any of 13 EVM chains, POST txHash to https://holosol.xyz/x402/claim, then send X-Holosol-Session: <token> or Authorization: Bearer <token>.',
+            sessionHeader: 'X-Holosol-Session',
+            bearerHeader: 'Authorization: Bearer <token>',
+          },
           sessionHeader: 'X-Holosol-Session',
           sessionUrlFormat: `${HOLOSOL_SESSION_BASE_URL}<token>`,
           payTo: FTL_PAY_TO_OWNER,
@@ -1210,9 +1296,72 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     const isFleetBypass = Boolean(fleetToken && presentedFleet && timingSafeTokenMatch(presentedFleet, fleetToken))
     const sessionCandidate = isFleetBypass ? null : extractSessionCandidate(input.headers, parsedUrl.pathname)
 
-    // 1. Unpaid / empty POST -> immediate HTTP 402 with Bazaar v2 PAYMENT-REQUIRED header
+    // 1. Unpaid POST -> check first-contact 3-call free trial on eligible read/sim endpoints
+    //    (NEVER fires on X-Holosol-Force-402: 1, scanner UAs, invalid auth headers, or empty REST bodies).
     if (!isFleetBypass && !sessionCandidate && !rawPaymentHeader) {
-      return build402Result(spec, stats)
+      const cleanSpecPath = spec.path.replace(/\/+$/, '')
+      const eligible = trialLimitPerIp > 0 && trialEligiblePaths.has(cleanSpecPath) && !isTrialBlockedByHeaders(input.headers)
+      if (!eligible) {
+        return build402Result(spec, stats)
+      }
+      const parsedTrialBody = parseJsonBody(input.rawBody)
+      if (!parsedTrialBody.ok) {
+        return {
+          status: 400,
+          headers: makeBaseHeaders(spec),
+          body: { error: { code: 'invalid_json', message: parsedTrialBody.message } },
+        }
+      }
+      const hasNonEmptyRestBody = Object.keys(parsedTrialBody.body).length > 0
+      if (!input.isMcpToolCall && !hasNonEmptyRestBody) {
+        return build402Result(spec, stats)
+      }
+      const ipHash = extractClientIpHash(input.headers, input.remoteAddress)
+      const trial = reserveTrialCredit(ipHash)
+      if (!trial.granted) {
+        return build402Result(
+          spec,
+          stats,
+          'First-contact 3-call free trial exhausted (24h window)',
+          'trial_exhausted',
+        )
+      }
+      const receipt: X402PaymentReceipt = {
+        authKind: 'trial',
+        tag: 'trial',
+        creditsRemaining: trial.remaining,
+        settledAt: timestampIso,
+      }
+      const ctx: X402HandlerContext = {
+        ...(services ?? {}),
+        requestId,
+        endpointId: spec.id,
+        path: spec.path,
+        url: parsedUrl,
+        headers: input.headers,
+        payment: receipt,
+        services,
+      }
+      const out = await executeHandlerSafe(spec, parsedTrialBody.body, ctx)
+      if (out.status >= 500) {
+        refundTrialCredit(ipHash)
+        stats.handlerErrors += 1
+      } else if (out.status >= 400) {
+        stats.handlerErrors += 1
+      } else {
+        stats.deliveredOk += 1
+      }
+      return {
+        status: out.status,
+        headers: {
+          ...makeBaseHeaders(spec),
+          'x-ftl-x402-auth': 'trial',
+          'X-FTL-Trial': 'active',
+          'X-FTL-Trial-Remaining': String(trial.remaining),
+          'X-FTL-Zero-SDK-Claim': HOLOSOL_CLAIM_URL,
+        },
+        body: out.body,
+      }
     }
 
     // 2. Parse JSON body BEFORE settling any payment so malformed JSON never charges callers
@@ -1494,6 +1643,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
       url: req.url ?? spec.path,
       headers: req.headers,
       rawBody,
+      remoteAddress: req.socket?.remoteAddress,
     })
 
     if (result.status === 204) {
@@ -1554,6 +1704,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     sessionCache.clear()
     settledReplaySet.clear()
     inFlightPayloadSet.clear()
+    trialByIpHash.clear()
     startedAt = new Date(now()).toISOString()
   }
 

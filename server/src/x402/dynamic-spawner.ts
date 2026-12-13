@@ -141,6 +141,12 @@ export const X402SCAN_REGISTER_URL =
   'https://www.x402scan.com/api/trpc/public.resources.registerFromOrigin'
 
 export const MAX_SPAWNED_ENDPOINTS = 64
+export const DEFAULT_ACTIVE_CAP = MAX_SPAWNED_ENDPOINTS
+export const DEFAULT_CANDIDATE_QUEUE_CAP = 128
+export const DEFAULT_EVICTION_GRACE_MS = 15 * 60 * 1000 // 15m spawn grace period
+export const DEFAULT_RECENT_HIT_WINDOW_MS = 24 * 60 * 60 * 1000 // 24h external hit protection
+export const DEFAULT_STALE_PRUNE_AGE_MS = 6 * 60 * 60 * 1000 // 6h stale 0-hit pruning threshold
+export const DEFAULT_CANDIDATE_MAX_AGE_MS = 24 * 60 * 60 * 1000 // 24h candidate retention
 export const MIN_TX_SAMPLES_WITHOUT_IDL = 3
 export const MIN_CONFIDENCE_TO_GRADUATE = 0.75
 export const MIN_DYNAMIC_PRICE_MICRO_USDC = 500
@@ -394,6 +400,9 @@ export interface SpawnedX402EndpointRecord {
   cpiProvenance: CpiProvenanceStep[]
   mintsObserved: string[]
   callsServed: number
+  settled: number
+  revenueUsdcMicro: number
+  lastHitAt: string | null
   spawnedAt: string
   updatedAt: string
   lastSeenAt: string
@@ -430,6 +439,9 @@ export interface DynamicX402CatalogEntry {
   txSamples: number
   confidence: number
   callsServed: number
+  settled: number
+  revenueUsdcMicro: number
+  lastHitAt: string | null
   spawnedAt: string
   isComposite: boolean
   cpiPrograms: string[]
@@ -449,6 +461,27 @@ export interface DiscoveryRefreshResult {
   nextAllowedAt?: string
 }
 
+export interface EvictionStats {
+  activeCount: number
+  activeCap: number
+  evictedCount: number
+  lastEvictedAt: string | null
+  candidateQueueCount: number
+  protectedPaidCount: number
+  protectedRecentHitCount: number
+}
+
+export interface PruneResult {
+  prunedCount: number
+  promotedCount: number
+  evictedKeys: string[]
+  promotedKeys: string[]
+  activeCount: number
+  candidateQueueCount: number
+  evictedCount: number
+  lastEvictedAt: string | null
+}
+
 export interface RecordDiscoveryResult {
   programId: string
   programSlug: string | null
@@ -458,6 +491,10 @@ export interface RecordDiscoveryResult {
   updated: SpawnedX402EndpointRecord[]
   skipped: Array<{ action: string; reason: string; confidence?: number; txSamples?: number }>
   activeCount: number
+  evictedKeys: string[]
+  evictedCount: number
+  queuedCount: number
+  lastEvictedAt: string | null
 }
 
 export interface SweepResult {
@@ -468,6 +505,11 @@ export interface SweepResult {
   graduatedCount: number
   updatedCount: number
   activeCount: number
+  evictedCount: number
+  prunedCount: number
+  promotedCount: number
+  candidateQueueCount: number
+  lastEvictedAt: string | null
   errors: Array<{ programId: string; error: string }>
   discoveryRefresh?: DiscoveryRefreshResult
 }
@@ -982,7 +1024,12 @@ async function readRequestRawBody(req: IncomingMessage | DynamicRouteRequestLike
 export interface DynamicX402SpawnerOptions {
   persistPath?: string
   fallbackPersistPath?: string
+  activeCap?: number
   maxEndpoints?: number
+  candidateQueueCap?: number
+  evictionGraceMs?: number
+  recentHitWindowMs?: number
+  stalePruneAgeMs?: number
   publicOrigin?: string
   composerProgramId?: string
   rpcUrl?: string
@@ -998,9 +1045,14 @@ export interface DynamicX402SpawnerOptions {
 
 export class DynamicX402Spawner {
   private readonly records = new Map<string, SpawnedX402EndpointRecord>()
+  private readonly candidateQueue = new Map<string, SpawnedX402EndpointRecord>()
   private readonly persistPath: string
   private readonly fallbackPersistPath: string
-  private readonly maxEndpoints: number
+  private readonly activeCap: number
+  private readonly candidateQueueCap: number
+  private readonly evictionGraceMs: number
+  private readonly recentHitWindowMs: number
+  private readonly stalePruneAgeMs: number
   private readonly publicOrigin: string
   private readonly composerProgramId: string
   private readonly rpcUrl: string
@@ -1015,6 +1067,8 @@ export class DynamicX402Spawner {
   private lastDiscoveryRefreshByOrigin = new Map<string, number>()
   private lastSweepAt = 0
   private activePersistPath: string | null = null
+  private evictedCount = 0
+  private lastEvictedAt: string | null = null
 
   constructor(options: DynamicX402SpawnerOptions = {}) {
     this.persistPath =
@@ -1023,7 +1077,15 @@ export class DynamicX402Spawner {
         ? process.env.FTL_SPAWNED_X402_PATH.trim()
         : DEFAULT_SPAWNED_X402_PATH)
     this.fallbackPersistPath = options.fallbackPersistPath ?? FALLBACK_SPAWNED_X402_PATH
-    this.maxEndpoints = Math.max(1, Math.min(MAX_SPAWNED_ENDPOINTS, options.maxEndpoints ?? MAX_SPAWNED_ENDPOINTS))
+    const requestedCap = options.activeCap ?? options.maxEndpoints ?? DEFAULT_ACTIVE_CAP
+    this.activeCap = Math.max(1, Math.min(MAX_SPAWNED_ENDPOINTS, Math.floor(requestedCap)))
+    this.candidateQueueCap = Math.max(
+      this.activeCap,
+      Math.min(512, Math.floor(options.candidateQueueCap ?? Math.max(DEFAULT_CANDIDATE_QUEUE_CAP, this.activeCap * 2))),
+    )
+    this.evictionGraceMs = Math.max(0, options.evictionGraceMs ?? DEFAULT_EVICTION_GRACE_MS)
+    this.recentHitWindowMs = Math.max(0, options.recentHitWindowMs ?? DEFAULT_RECENT_HIT_WINDOW_MS)
+    this.stalePruneAgeMs = Math.max(this.evictionGraceMs, options.stalePruneAgeMs ?? DEFAULT_STALE_PRUNE_AGE_MS)
     this.publicOrigin = normalizeOrigin(options.publicOrigin)
     this.composerProgramId = options.composerProgramId ?? config.lpZapProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID
     this.rpcUrl = options.rpcUrl ?? config.solanaQuoteRpc ?? config.solanaRpc ?? DEFAULT_HOLOSOL_RPC_URL
@@ -1050,8 +1112,18 @@ export class DynamicX402Spawner {
     return this.activePersistPath ?? this.persistPath
   }
 
+  public getActiveCap(): number {
+    return this.activeCap
+  }
+
   public listRecords(): SpawnedX402EndpointRecord[] {
-    return [...this.records.values()].sort((a, b) => this.rankScore(b) - this.rankScore(a))
+    return [...this.records.values()]
+      .sort((a, b) => this.rankScore(b) - this.rankScore(a))
+      .slice(0, this.activeCap)
+  }
+
+  public listCandidates(): SpawnedX402EndpointRecord[] {
+    return [...this.candidateQueue.values()].sort((a, b) => this.rankScore(b) - this.rankScore(a))
   }
 
   public getRecord(programSlug: string, actionSlug: string): SpawnedX402EndpointRecord | undefined {
@@ -1065,31 +1137,369 @@ export class DynamicX402Spawner {
     return undefined
   }
 
+  public getEvictionStats(): EvictionStats {
+    const nowMs = this.now()
+    let protectedPaidCount = 0
+    let protectedRecentHitCount = 0
+    for (const rec of this.records.values()) {
+      if (this.isPaidProtected(rec)) protectedPaidCount++
+      else if (this.isRecentHitProtected(rec, nowMs)) protectedRecentHitCount++
+    }
+    return {
+      activeCount: this.records.size,
+      activeCap: this.activeCap,
+      evictedCount: this.evictedCount,
+      lastEvictedAt: this.lastEvictedAt,
+      candidateQueueCount: this.candidateQueue.size,
+      protectedPaidCount,
+      protectedRecentHitCount,
+    }
+  }
+
+  /**
+   * Records an external or settled hit against an active dynamic endpoint so
+   * usage-weighted LRU eviction protects paid and recently-hit endpoints.
+   */
+  public recordEndpointHit(
+    keyOrProgramSlug: string,
+    actionSlugOrOpts?:
+      | string
+      | { settled?: boolean; revenueUsdcMicro?: number; atMs?: number; persist?: boolean },
+    maybeOpts?: { settled?: boolean; revenueUsdcMicro?: number; atMs?: number; persist?: boolean },
+  ): boolean {
+    const key =
+      typeof actionSlugOrOpts === 'string'
+        ? `${keyOrProgramSlug}/${actionSlugOrOpts}`
+        : keyOrProgramSlug
+    const opts = typeof actionSlugOrOpts === 'string' ? maybeOpts : actionSlugOrOpts
+    const rec = this.records.get(key)
+    if (!rec) return false
+
+    const hitMs = opts?.atMs ?? this.now()
+    const hitIso = new Date(hitMs).toISOString()
+    rec.callsServed = (rec.callsServed ?? 0) + 1
+    if (opts?.settled || (opts?.revenueUsdcMicro ?? 0) > 0) {
+      rec.settled = (rec.settled ?? 0) + 1
+      const delta =
+        typeof opts?.revenueUsdcMicro === 'number' && Number.isFinite(opts.revenueUsdcMicro) && opts.revenueUsdcMicro > 0
+          ? Math.floor(opts.revenueUsdcMicro)
+          : rec.priceMicroUsdc
+      rec.revenueUsdcMicro = (rec.revenueUsdcMicro ?? 0) + delta
+    }
+    rec.lastHitAt = hitIso
+    rec.lastCalledAt = hitIso
+    rec.lastSeenAt = hitIso
+    rec.updatedAt = hitIso
+    if (opts?.persist !== false) {
+      this.saveToDisk()
+    }
+    return true
+  }
+
   public clear(opts?: { persist?: boolean }): void {
     this.records.clear()
+    this.candidateQueue.clear()
     this.lastDiscoveryRefreshByOrigin.clear()
     this.lastSweepAt = 0
+    this.evictedCount = 0
+    this.lastEvictedAt = null
     if (opts?.persist) this.saveToDisk()
+  }
+
+  /**
+   * Alias matching `api.ts`'s `onLearn` callback (`x402Spawner.recordDiscovery(learned)`).
+   */
+  public recordDiscovery(
+    learned: ComposerLearnedResult,
+    opts?: { persist?: boolean; notifyOrigin?: string | false },
+  ): RecordDiscoveryResult {
+    return this.recordComposerDiscovery(learned, opts)
+  }
+
+  private isPaidProtected(rec: SpawnedX402EndpointRecord): boolean {
+    return (rec.revenueUsdcMicro ?? 0) > 0 || (rec.settled ?? 0) > 0
+  }
+
+  private isRecentHitProtected(rec: SpawnedX402EndpointRecord, nowMs: number): boolean {
+    const hitIso = rec.lastHitAt ?? rec.lastCalledAt
+    if (hitIso) {
+      const hitMs = Date.parse(hitIso)
+      if (Number.isFinite(hitMs) && nowMs - hitMs <= this.recentHitWindowMs) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Protection tiers for usage-weighted + recency-weighted LRU eviction:
+   * - Tier 3: Paid (`revenueUsdcMicro > 0` or `settled > 0`) — never evicted ahead of unpaid/cold endpoints
+   * - Tier 2: Recent external hit (`lastHitAt` within 24h) — never evicted ahead of cold 0-hit endpoints
+   * - Tier 1: Fresh 0-hit inside spawn grace period (`< 15m` old) — protected from immediate thrashing
+   * - Tier 0: Cold 0-hit past grace period (`>= 15m` old) — eligible for LRU eviction
+   */
+  private getProtectionTier(rec: SpawnedX402EndpointRecord, nowMs: number): 0 | 1 | 2 | 3 {
+    if (this.isPaidProtected(rec)) return 3
+    if (this.isRecentHitProtected(rec, nowMs)) return 2
+    const spawnedMs = Date.parse(rec.spawnedAt)
+    const ageMs = Number.isFinite(spawnedMs) ? Math.max(0, nowMs - spawnedMs) : this.evictionGraceMs
+    if (ageMs < this.evictionGraceMs) return 1
+    return 0
+  }
+
+  private getLastTouchMs(rec: SpawnedX402EndpointRecord): number {
+    const times = [rec.lastHitAt, rec.lastCalledAt, rec.lastSeenAt, rec.spawnedAt]
+      .filter((t): t is string => typeof t === 'string' && t.length > 0)
+      .map((t) => Date.parse(t))
+      .filter((n) => Number.isFinite(n))
+    return times.length ? Math.max(...times) : 0
   }
 
   private rankScore(rec: SpawnedX402EndpointRecord): number {
     const nowMs = this.now()
-    const lastMs = Date.parse(rec.lastSeenAt || rec.spawnedAt) || nowMs
+    const lastMs = this.getLastTouchMs(rec) || nowMs
     const ageHours = Math.max(0, (nowMs - lastMs) / 3_600_000)
     const recencyBoost = 1 / (1 + ageHours / 24)
     const sourceBonus = rec.source === 'hybrid' ? 0.35 : rec.source === 'idl' ? 0.2 : 0.1
     const compositeBonus = rec.isComposite ? 0.15 : 0
+    const paidBonus = this.isPaidProtected(rec)
+      ? 10.0 + Math.log1p((rec.settled ?? 0) * 5 + (rec.revenueUsdcMicro ?? 0) / 500)
+      : 0
+    const recentHitBonus = this.isRecentHitProtected(rec, nowMs)
+      ? 4.0 + Math.log1p(rec.callsServed * 2)
+      : 0
     const activityScore = Math.log1p(rec.callsServed * 3 + rec.txSamples) * 0.45
-    return rec.confidence * 2.0 + activityScore + recencyBoost * 0.6 + sourceBonus + compositeBonus
+    return (
+      rec.confidence * 2.0 +
+      activityScore +
+      recencyBoost * 0.6 +
+      sourceBonus +
+      compositeBonus +
+      paidBonus +
+      recentHitBonus
+    )
+  }
+
+  private findColdestEvictableVictim(nowMs: number): SpawnedX402EndpointRecord | null {
+    let victim: SpawnedX402EndpointRecord | null = null
+    let victimScore = Infinity
+    let victimLastTouch = Infinity
+
+    for (const rec of this.records.values()) {
+      if (this.getProtectionTier(rec, nowMs) !== 0) continue
+      const score = this.rankScore(rec)
+      const lastTouch = this.getLastTouchMs(rec)
+      if (
+        !victim ||
+        score < victimScore - 1e-9 ||
+        (Math.abs(score - victimScore) <= 1e-9 && lastTouch < victimLastTouch)
+      ) {
+        victim = rec
+        victimScore = score
+        victimLastTouch = lastTouch
+      }
+    }
+    return victim
+  }
+
+  private enqueueCandidate(rec: SpawnedX402EndpointRecord): void {
+    if (this.records.has(rec.key)) return
+    this.candidateQueue.set(rec.key, rec)
+    if (this.candidateQueue.size > this.candidateQueueCap) {
+      const sorted = this.listCandidates()
+      const keep = new Set(sorted.slice(0, this.candidateQueueCap).map((c) => c.key))
+      for (const k of this.candidateQueue.keys()) {
+        if (!keep.has(k)) this.candidateQueue.delete(k)
+      }
+    }
+  }
+
+  private evictActiveRecord(victim: SpawnedX402EndpointRecord, nowMs: number): void {
+    this.records.delete(victim.key)
+    this.evictedCount += 1
+    this.lastEvictedAt = new Date(nowMs).toISOString()
+  }
+
+  private admitRecord(
+    rec: SpawnedX402EndpointRecord,
+    nowMs: number,
+  ): { admitted: boolean; updated: boolean; evictedKey?: string; queued?: boolean } {
+    if (this.records.has(rec.key)) {
+      this.records.set(rec.key, rec)
+      this.candidateQueue.delete(rec.key)
+      return { admitted: true, updated: true }
+    }
+
+    if (this.records.size < this.activeCap) {
+      this.records.set(rec.key, rec)
+      this.candidateQueue.delete(rec.key)
+      return { admitted: true, updated: false }
+    }
+
+    // At activeCap (64): attempt usage-weighted + recency-weighted LRU eviction of
+    // the coldest Tier 0 (0-hit, past 15m grace period) active endpoint.
+    const victim = this.findColdestEvictableVictim(nowMs)
+    if (victim) {
+      const candScore = this.rankScore(rec)
+      const victimScore = this.rankScore(victim)
+      const victimLastTouch = this.getLastTouchMs(victim)
+      const victimStale = nowMs - victimLastTouch >= this.stalePruneAgeMs
+      if (candScore > victimScore || victimStale) {
+        this.evictActiveRecord(victim, nowMs)
+        this.records.set(rec.key, rec)
+        this.candidateQueue.delete(rec.key)
+        return { admitted: true, updated: false, evictedKey: victim.key }
+      }
+    }
+
+    // No eligible Tier 0 victim (e.g. all active endpoints are paid, recently hit,
+    // or inside the 15m spawn grace period, or stronger than candidate). Queue for
+    // later promotion during periodic stale pruning.
+    this.enqueueCandidate(rec)
+    return { admitted: false, updated: false, queued: true }
+  }
+
+  /**
+   * Periodic pruning pass:
+   * 1. Drops expired (>24h) waiting candidates.
+   * 2. Promotes queued candidates into any open slots (< activeCap).
+   * 3. Evicts stale 0-hit active endpoints (>= 6h old, or colder Tier 0 >= 15m old)
+   *    when fresher/higher-scoring candidates wait in the candidate queue.
+   * Never evicts paid or recently-hit (24h) endpoints ahead of cold 0-hit endpoints.
+   */
+  public pruneStaleEndpoints(opts?: { persist?: boolean }): PruneResult {
+    const nowMs = this.now()
+    const nowIso = new Date(nowMs).toISOString()
+    const evictedKeys: string[] = []
+    const promotedKeys: string[] = []
+
+    // 1. Expire ancient waiting candidates
+    for (const [k, cand] of this.candidateQueue.entries()) {
+      const touch = this.getLastTouchMs(cand)
+      if (this.records.has(k) || (touch > 0 && nowMs - touch > DEFAULT_CANDIDATE_MAX_AGE_MS)) {
+        this.candidateQueue.delete(k)
+      }
+    }
+
+    const candidates = this.listCandidates()
+    for (const cand of candidates) {
+      // 2. Fill any open slot directly
+      if (this.records.size < this.activeCap) {
+        const promoted: SpawnedX402EndpointRecord = {
+          ...cand,
+          spawnedAt: nowIso,
+          updatedAt: nowIso,
+          lastSeenAt: nowIso,
+        }
+        this.records.set(promoted.key, promoted)
+        this.candidateQueue.delete(cand.key)
+        promotedKeys.push(promoted.key)
+        continue
+      }
+
+      // 3. Evict coldest Tier 0 endpoint if stale (>= 6h) OR strictly colder than waiting candidate
+      const victim = this.findColdestEvictableVictim(nowMs)
+      if (!victim) break
+
+      const victimTouch = this.getLastTouchMs(victim)
+      const victimStale = nowMs - victimTouch >= this.stalePruneAgeMs
+      const candFresherThanVictim = this.getLastTouchMs(cand) > victimTouch
+      const candOutranksVictim = this.rankScore(cand) > this.rankScore(victim)
+
+      if ((victimStale && candFresherThanVictim) || candOutranksVictim) {
+        this.evictActiveRecord(victim, nowMs)
+        evictedKeys.push(victim.key)
+        const promoted: SpawnedX402EndpointRecord = {
+          ...cand,
+          spawnedAt: nowIso,
+          updatedAt: nowIso,
+          lastSeenAt: nowIso,
+        }
+        this.records.set(promoted.key, promoted)
+        this.candidateQueue.delete(cand.key)
+        promotedKeys.push(promoted.key)
+      } else {
+        // Candidates are sorted descending by rankScore; if top candidate cannot displace victim, stop.
+        if (!victimStale) break
+      }
+    }
+
+    if (opts?.persist !== false && (evictedKeys.length > 0 || promotedKeys.length > 0)) {
+      this.saveToDisk()
+    }
+
+    return {
+      prunedCount: evictedKeys.length,
+      promotedCount: promotedKeys.length,
+      evictedKeys,
+      promotedKeys,
+      activeCount: this.records.size,
+      candidateQueueCount: this.candidateQueue.size,
+      evictedCount: this.evictedCount,
+      lastEvictedAt: this.lastEvictedAt,
+    }
+  }
+
+  /**
+   * Starts an optional unref'd periodic pruning timer (returns a stop function).
+   */
+  public startPeriodicPruning(intervalMs = 10 * 60_000): () => void {
+    const safeMs = Math.max(10_000, Math.floor(intervalMs))
+    const timer = setInterval(() => {
+      try {
+        this.pruneStaleEndpoints({ persist: true })
+      } catch {}
+    }, safeMs)
+    if (typeof timer.unref === 'function') timer.unref()
+    return () => clearInterval(timer)
   }
 
   private enforceRegistryCap(): void {
-    if (this.records.size <= this.maxEndpoints) return
-    const ranked = this.listRecords()
-    const keep = new Set(ranked.slice(0, this.maxEndpoints).map((r) => r.key))
-    for (const key of this.records.keys()) {
-      if (!keep.has(key)) this.records.delete(key)
+    if (this.records.size <= this.activeCap) return
+    const nowMs = this.now()
+    // Evict lowest-tier, coldest records first so paid/recent-hit records are never dropped ahead of cold ones.
+    const orderedForKeep = [...this.records.values()].sort((a, b) => {
+      const tierDiff = this.getProtectionTier(b, nowMs) - this.getProtectionTier(a, nowMs)
+      if (tierDiff !== 0) return tierDiff
+      return this.rankScore(b) - this.rankScore(a)
+    })
+    const keep = new Set(orderedForKeep.slice(0, this.activeCap).map((r) => r.key))
+    for (const [key, rec] of this.records.entries()) {
+      if (!keep.has(key)) {
+        this.records.delete(key)
+        this.enqueueCandidate(rec)
+      }
     }
+  }
+
+  private normalizeHydratedRecord(item: Record<string, unknown>): SpawnedX402EndpointRecord | null {
+    const programId = typeof item.programId === 'string' ? item.programId : ''
+    const programSlug = typeof item.programSlug === 'string' ? item.programSlug : ''
+    const actionSlug = typeof item.actionSlug === 'string' ? item.actionSlug : ''
+    if (this.isDisallowedProgram(programId)) return null
+    if (!SLUG_REGEX.test(programSlug) || !SLUG_REGEX.test(actionSlug)) return null
+    const confidence = Number(item.confidence ?? 0)
+    const hasVerifiedIdl = Boolean(item.hasVerifiedIdl)
+    const txSamples = Math.max(0, Math.floor(Number(item.txSamples ?? 0)))
+    if (!hasVerifiedIdl && (txSamples < MIN_TX_SAMPLES_WITHOUT_IDL || confidence < MIN_CONFIDENCE_TO_GRADUATE)) {
+      return null
+    }
+    const callsServed = Math.max(0, Math.floor(Number(item.callsServed ?? 0)))
+    const settled = Math.max(0, Math.floor(Number(item.settled ?? 0)))
+    const revenueUsdcMicro = Math.max(0, Math.floor(Number(item.revenueUsdcMicro ?? 0)))
+    const lastCalledAt = typeof item.lastCalledAt === 'string' ? item.lastCalledAt : null
+    const lastHitAt = typeof item.lastHitAt === 'string' ? item.lastHitAt : lastCalledAt
+    const rec: SpawnedX402EndpointRecord = {
+      ...(item as unknown as SpawnedX402EndpointRecord),
+      callsServed,
+      settled,
+      revenueUsdcMicro,
+      lastHitAt,
+      lastCalledAt,
+    }
+    const spec = this.toEndpointSpec(rec)
+    if (validateEndpointSpec(spec, this.publicOrigin).length > 0) return null
+    return rec
   }
 
   private loadFromDisk(): void {
@@ -1102,26 +1512,21 @@ export class DynamicX402Spawner {
         if (!fs.existsSync(filePath)) continue
         const raw = fs.readFileSync(filePath, 'utf8')
         const parsed = JSON.parse(raw)
+        if (isPlainObject(parsed)) {
+          this.evictedCount = Math.max(0, Math.floor(Number(parsed.evictedCount ?? 0)))
+          this.lastEvictedAt = typeof parsed.lastEvictedAt === 'string' ? parsed.lastEvictedAt : null
+        }
         const list = Array.isArray(parsed?.endpoints) ? parsed.endpoints : Array.isArray(parsed) ? parsed : []
         for (const item of list) {
           if (!isPlainObject(item)) continue
-          const programId = typeof item.programId === 'string' ? item.programId : ''
-          const programSlug = typeof item.programSlug === 'string' ? item.programSlug : ''
-          const actionSlug = typeof item.actionSlug === 'string' ? item.actionSlug : ''
-          if (this.isDisallowedProgram(programId)) continue
-          if (!SLUG_REGEX.test(programSlug) || !SLUG_REGEX.test(actionSlug)) continue
-          const confidence = Number(item.confidence ?? 0)
-          const hasVerifiedIdl = Boolean(item.hasVerifiedIdl)
-          const txSamples = Math.max(0, Math.floor(Number(item.txSamples ?? 0)))
-          if (!hasVerifiedIdl && (txSamples < MIN_TX_SAMPLES_WITHOUT_IDL || confidence < MIN_CONFIDENCE_TO_GRADUATE)) {
-            continue
-          }
-          const rec = item as unknown as SpawnedX402EndpointRecord
-          // Validate against paywall spec rules before hydrating
-          const spec = this.toEndpointSpec(rec)
-          if (validateEndpointSpec(spec, this.publicOrigin).length === 0) {
-            this.records.set(rec.key, rec)
-          }
+          const rec = this.normalizeHydratedRecord(item)
+          if (rec) this.records.set(rec.key, rec)
+        }
+        const queuedList = Array.isArray(parsed?.candidateQueue) ? parsed.candidateQueue : []
+        for (const item of queuedList) {
+          if (!isPlainObject(item)) continue
+          const rec = this.normalizeHydratedRecord(item)
+          if (rec && !this.records.has(rec.key)) this.enqueueCandidate(rec)
         }
         this.enforceRegistryCap()
         this.activePersistPath = filePath
@@ -1135,11 +1540,17 @@ export class DynamicX402Spawner {
   public saveToDisk(): string | null {
     const payload = JSON.stringify(
       {
-        version: 2,
+        version: 3,
         updatedAt: new Date(this.now()).toISOString(),
-        maxEndpoints: this.maxEndpoints,
+        activeCap: this.activeCap,
+        maxEndpoints: this.activeCap,
         count: this.records.size,
+        activeCount: this.records.size,
+        evictedCount: this.evictedCount,
+        lastEvictedAt: this.lastEvictedAt,
+        candidateQueueCount: this.candidateQueue.size,
         endpoints: this.listRecords(),
+        candidateQueue: this.listCandidates(),
       },
       null,
       2,
@@ -1176,56 +1587,35 @@ export class DynamicX402Spawner {
     opts?: { persist?: boolean; notifyOrigin?: string | false },
   ): RecordDiscoveryResult {
     const programId = String(learned?.address ?? learned?.programId ?? '').trim()
+    const rejectDiscovery = (rejectedReason: string): RecordDiscoveryResult => ({
+      programId,
+      programSlug: null,
+      accepted: false,
+      rejectedReason,
+      graduated: [],
+      updated: [],
+      skipped: [],
+      activeCount: this.records.size,
+      evictedKeys: [],
+      evictedCount: this.evictedCount,
+      queuedCount: 0,
+      lastEvictedAt: this.lastEvictedAt,
+    })
+
     if (!validPublicKey(programId)) {
-      return {
-        programId,
-        programSlug: null,
-        accepted: false,
-        rejectedReason: 'invalid_program_id',
-        graduated: [],
-        updated: [],
-        skipped: [],
-        activeCount: this.records.size,
-      }
+      return rejectDiscovery('invalid_program_id')
     }
     if (this.isDisallowedProgram(programId)) {
       const isSelf = programId === LP_ZAP_DECLARED_PROGRAM_ID || programId === this.composerProgramId
-      return {
-        programId,
-        programSlug: null,
-        accepted: false,
-        rejectedReason: isSelf ? 'self_compose_disallowed' : 'trivial_core_program_disallowed',
-        graduated: [],
-        updated: [],
-        skipped: [],
-        activeCount: this.records.size,
-      }
+      return rejectDiscovery(isSelf ? 'self_compose_disallowed' : 'trivial_core_program_disallowed')
     }
     if (learned?.program && (learned.program.exists === false || learned.program.executable === false)) {
-      return {
-        programId,
-        programSlug: null,
-        accepted: false,
-        rejectedReason: 'program_not_executable',
-        graduated: [],
-        updated: [],
-        skipped: [],
-        activeCount: this.records.size,
-      }
+      return rejectDiscovery('program_not_executable')
     }
 
     const programSlug = deriveProgramSlug(programId, learned)
     if (!SLUG_REGEX.test(programSlug)) {
-      return {
-        programId,
-        programSlug: null,
-        accepted: false,
-        rejectedReason: 'invalid_program_slug',
-        graduated: [],
-        updated: [],
-        skipped: [],
-        activeCount: this.records.size,
-      }
+      return rejectDiscovery('invalid_program_slug')
     }
 
     const oneByteTag = ONE_BYTE_TAG_PROGRAMS.has(programId)
@@ -1653,10 +2043,14 @@ export class DynamicX402Spawner {
 
     const graduated: SpawnedX402EndpointRecord[] = []
     const updated: SpawnedX402EndpointRecord[] = []
+    const validatedCandidates: SpawnedX402EndpointRecord[] = []
+    const evictedKeys: string[] = []
+    let queuedCount = 0
+    const nowMs = this.now()
 
     for (const cluster of clusters) {
       const key = `${programSlug}/${cluster.actionSlug}`
-      const existing = this.records.get(key)
+      const existing = this.records.get(key) ?? this.candidateQueue.get(key)
 
       // Compute combined sample count & confidence
       const mergedSigs = new Set<string>([...(existing?.sampleSignatures ?? []), ...cluster.signatures])
@@ -1781,6 +2175,9 @@ export class DynamicX402Spawner {
         cpiProvenance: cluster.cpiProvenance,
         mintsObserved,
         callsServed: existing?.callsServed ?? 0,
+        settled: existing?.settled ?? 0,
+        revenueUsdcMicro: existing?.revenueUsdcMicro ?? 0,
+        lastHitAt: existing?.lastHitAt ?? existing?.lastCalledAt ?? null,
         spawnedAt: existing?.spawnedAt ?? nowIso,
         updatedAt: nowIso,
         lastSeenAt: nowIso,
@@ -1800,13 +2197,30 @@ export class DynamicX402Spawner {
         continue
       }
 
-      this.records.set(key, record)
-      if (existing) updated.push(record)
-      else graduated.push(record)
+      validatedCandidates.push(record)
     }
 
-    this.enforceRegistryCap()
-    if (opts?.persist !== false && (graduated.length > 0 || updated.length > 0)) {
+    // Admit highest-scoring candidates first so single-batch fills select the strongest
+    // top-64 and subsequent discoveries trigger usage-weighted + recency-weighted LRU eviction.
+    validatedCandidates.sort((a, b) => this.rankScore(b) - this.rankScore(a))
+    for (const record of validatedCandidates) {
+      const outcome = this.admitRecord(record, nowMs)
+      if (outcome.evictedKey) evictedKeys.push(outcome.evictedKey)
+      if (outcome.admitted) {
+        if (outcome.updated) updated.push(record)
+        else graduated.push(record)
+      } else if (outcome.queued) {
+        queuedCount += 1
+      }
+    }
+
+    const pruneRes = this.pruneStaleEndpoints({ persist: false })
+    if (pruneRes.evictedKeys.length > 0) evictedKeys.push(...pruneRes.evictedKeys)
+
+    if (
+      opts?.persist !== false &&
+      (graduated.length > 0 || updated.length > 0 || queuedCount > 0 || evictedKeys.length > 0)
+    ) {
       this.saveToDisk()
     }
     if (graduated.length > 0 && opts?.notifyOrigin !== false) {
@@ -1823,6 +2237,10 @@ export class DynamicX402Spawner {
       updated,
       skipped,
       activeCount: this.records.size,
+      evictedKeys,
+      evictedCount: this.evictedCount,
+      queuedCount,
+      lastEvictedAt: this.lastEvictedAt,
     }
   }
 
@@ -1839,6 +2257,7 @@ export class DynamicX402Spawner {
       rpcFetch?: typeof fetch
       composerProgramId?: string
       persist?: boolean
+      payment?: X402HandlerContext['payment']
     },
   ): Promise<{ status: number; body: Record<string, unknown> }> {
     if (!isPlainObject(body)) {
@@ -2048,9 +2467,21 @@ export class DynamicX402Spawner {
       }
 
       const nowMs = this.now()
+      const hitIso = new Date(nowMs).toISOString()
       record.callsServed += 1
-      record.lastCalledAt = new Date(nowMs).toISOString()
-      record.lastSeenAt = record.lastCalledAt
+      record.lastHitAt = hitIso
+      record.lastCalledAt = hitIso
+      record.lastSeenAt = hitIso
+      record.updatedAt = hitIso
+      if (runtimeOpts?.payment) {
+        const authKind = runtimeOpts.payment.authKind
+        if (authKind === 'x402' || authKind === 'holosol-session') {
+          record.settled = (record.settled ?? 0) + 1
+          const amt = Number(runtimeOpts.payment.amount ?? record.priceMicroUsdc)
+          record.revenueUsdcMicro =
+            (record.revenueUsdcMicro ?? 0) + (Number.isFinite(amt) && amt > 0 ? Math.floor(amt) : record.priceMicroUsdc)
+        }
+      }
       if (runtimeOpts?.persist !== false) {
         this.saveToDisk()
       }
@@ -2138,6 +2569,7 @@ export class DynamicX402Spawner {
             runtimeDeps?.composerProgramId ??
             (typeof services.composerProgramId === 'string' ? services.composerProgramId : undefined) ??
             this.composerProgramId,
+          payment: ctx?.payment,
         })
       },
     }
@@ -2171,6 +2603,9 @@ export class DynamicX402Spawner {
         txSamples: rec.txSamples,
         confidence: rec.confidence,
         callsServed: rec.callsServed,
+        settled: rec.settled ?? 0,
+        revenueUsdcMicro: rec.revenueUsdcMicro ?? 0,
+        lastHitAt: rec.lastHitAt ?? rec.lastCalledAt ?? null,
         spawnedAt: rec.spawnedAt,
         isComposite: rec.isComposite,
         cpiPrograms: [...rec.cpiPrograms],
@@ -2371,6 +2806,11 @@ export class DynamicX402Spawner {
         graduatedCount: 0,
         updatedCount: 0,
         activeCount: this.records.size,
+        evictedCount: this.evictedCount,
+        prunedCount: 0,
+        promotedCount: 0,
+        candidateQueueCount: this.candidateQueue.size,
+        lastEvictedAt: this.lastEvictedAt,
         errors: [],
       }
     }
@@ -2439,12 +2879,14 @@ export class DynamicX402Spawner {
       }),
     )
 
-    if (graduatedCount > 0 || updatedCount > 0) {
+    const prune = this.pruneStaleEndpoints({ persist: false })
+
+    if (graduatedCount > 0 || updatedCount > 0 || prune.prunedCount > 0 || prune.promotedCount > 0) {
       this.saveToDisk()
     }
 
     let discoveryRefresh: DiscoveryRefreshResult | undefined
-    if (graduatedCount > 0) {
+    if (graduatedCount > 0 || prune.promotedCount > 0) {
       discoveryRefresh = await this.notifyDiscoveryRefresh(deps.publicOrigin ?? this.publicOrigin, {
         fetch: deps.fetch ?? this.outerFetch,
         disablePing: deps.disableDiscoveryPing,
@@ -2457,6 +2899,11 @@ export class DynamicX402Spawner {
       graduatedCount,
       updatedCount,
       activeCount: this.records.size,
+      evictedCount: this.evictedCount,
+      prunedCount: prune.prunedCount,
+      promotedCount: prune.promotedCount,
+      candidateQueueCount: this.candidateQueue.size,
+      lastEvictedAt: this.lastEvictedAt,
       errors,
       ...(discoveryRefresh ? { discoveryRefresh } : {}),
     }
@@ -2585,10 +3032,16 @@ export async function handleDynamicX402Route(
   // 1. Free read catalog: GET /api/x402/discovered
   if ((method === 'GET' || method === 'HEAD') && cleanPath === '/api/x402/discovered') {
     const records = spawner.listRecords()
+    const evictionStats = spawner.getEvictionStats()
     const body = {
       ok: true,
       count: records.length,
-      maxEndpoints: MAX_SPAWNED_ENDPOINTS,
+      activeCount: evictionStats.activeCount,
+      activeCap: evictionStats.activeCap,
+      maxEndpoints: evictionStats.activeCap,
+      evictedCount: evictionStats.evictedCount,
+      lastEvictedAt: evictionStats.lastEvictedAt,
+      candidateQueueCount: evictionStats.candidateQueueCount,
       origin,
       endpoints: records.map((r) => ({
         id: r.id,
@@ -2610,6 +3063,9 @@ export async function handleDynamicX402Route(
         cpiPrograms: r.cpiPrograms,
         cpiProvenance: r.cpiProvenance,
         callsServed: r.callsServed,
+        settled: r.settled ?? 0,
+        revenueUsdcMicro: r.revenueUsdcMicro ?? 0,
+        lastHitAt: r.lastHitAt ?? r.lastCalledAt ?? null,
         spawnedAt: r.spawnedAt,
       })),
     }

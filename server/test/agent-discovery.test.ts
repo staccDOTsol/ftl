@@ -100,3 +100,94 @@ test('Wired x402 catalog, MCP, paywall 402, dynamic discovered, and stats routes
   const pr = pay402.headers.get('payment-required') ?? ''
   assert.ok(pr.length > 0 && pr.length <= 12_288, `PAYMENT-REQUIRED header length ${pr.length} out of bounds`)
 })
+
+test('First-contact 3-call free trial works on read endpoints and MCP tools/call while guarding scanners/Force-402/empty REST', async () => {
+  // 1. Empty REST body on read endpoint MUST return 402 (keeps x402scan 78/78 intact)
+  const emptyRest = await fetch(`${base}/api/x402/pools/hot`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+    body: '{}',
+  })
+  assert.equal(emptyRest.status, 402)
+  assert.ok((emptyRest.headers.get('payment-required') ?? '').length > 0)
+
+  // 2. X-Holosol-Force-402: 1 MUST return 402 even with valid non-empty body
+  const forcedRest = await fetch(`${base}/api/x402/pools/hot`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10', 'x-holosol-force-402': '1' },
+    body: JSON.stringify({ limit: 3 }),
+  })
+  assert.equal(forcedRest.status, 402)
+
+  // 3. Scanner User-Agent (x402scan / pay/) MUST return 402
+  const scannerRest = await fetch(`${base}/api/x402/pools/hot`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10', 'user-agent': 'x402scan/1.0' },
+    body: JSON.stringify({ limit: 3 }),
+  })
+  assert.equal(scannerRest.status, 402)
+
+  // 4. Invalid Bearer MUST return 402 (never silently fall back to trial)
+  const badAuth = await fetch(`${base}/api/x402/pools/hot`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10', authorization: 'Bearer invalid-token' },
+    body: JSON.stringify({ limit: 3 }),
+  })
+  assert.equal(badAuth.status, 402)
+
+  // 5. Call 1 via POST /mcp tools/call ftl_pools_hot (even with {}) -> 200, isError=false, remaining=2
+  const mcp1 = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'ftl_pools_hot', arguments: {} } }),
+  })
+  assert.equal(mcp1.status, 200)
+  assert.equal(mcp1.headers.get('x-ftl-trial'), 'active')
+  assert.equal(mcp1.headers.get('x-ftl-trial-remaining'), '2')
+  assert.equal(mcp1.headers.get('x-ftl-zero-sdk-claim'), 'https://holosol.xyz/x402/claim')
+  const mcp1Json = await mcp1.json() as any
+  assert.equal(mcp1Json.result.isError, false)
+  assert.equal(mcp1Json.result.structuredContent.trial.remaining, 2)
+  assert.ok(mcp1Json.result.content.some((c: any) => /Free Trial: 2\/3/i.test(c.text)))
+
+  // 6. Call 2 via REST POST /api/x402/pools/hot with non-empty JSON -> 200, remaining=1
+  const rest2 = await fetch(`${base}/api/x402/pools/hot`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+    body: JSON.stringify({ limit: 3 }),
+  })
+  assert.equal(rest2.status, 200)
+  assert.equal(rest2.headers.get('x-ftl-trial'), 'active')
+  assert.equal(rest2.headers.get('x-ftl-trial-remaining'), '1')
+
+  // 7. Call 3 via REST POST /api/x402/wallets/top-lps -> 200, remaining=0
+  const rest3 = await fetch(`${base}/api/x402/wallets/top-lps`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+    body: JSON.stringify({ limit: 3 }),
+  })
+  assert.equal(rest3.status, 200)
+  assert.equal(rest3.headers.get('x-ftl-trial-remaining'), '0')
+
+  // 8. Call 4 -> trial exhausted -> REST 402 with zeroSdkUnlock, MCP compact 402 (<2KB, not 10KB wall)
+  const rest4 = await fetch(`${base}/api/x402/pools/hot`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+    body: JSON.stringify({ limit: 3 }),
+  })
+  assert.equal(rest4.status, 402)
+  const rest4Json = await rest4.json() as any
+  assert.equal(rest4Json.error.code, 'trial_exhausted')
+  assert.equal(rest4Json.error.zeroSdkUnlock.claimUrl, 'https://holosol.xyz/x402/claim')
+
+  const mcp4 = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'ftl_pools_hot', arguments: {} } }),
+  })
+  assert.equal(mcp4.status, 200)
+  const mcp4Json = await mcp4.json() as any
+  assert.equal(mcp4Json.result.isError, true)
+  assert.ok(mcp4Json.result.content[0].text.length < 2500, 'MCP 402 message should be concise, not a 10KB wall')
+  assert.equal(mcp4Json.result.structuredContent.zeroSdkUnlock.claimUrl, 'https://holosol.xyz/x402/claim')
+})

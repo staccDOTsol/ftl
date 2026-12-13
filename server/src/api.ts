@@ -31,6 +31,7 @@ import { programIds as solanaProgramIds, venueOf as solanaVenueOf } from './sola
 import { validProgram } from './solana/program-observation.ts'
 import type { ProgramUpdate } from '../../shared/programs.ts'
 import { FTL_X402_ENDPOINTS } from './x402/registry.ts'
+import { buildFtlGamesCatalog } from './x402/games.ts'
 import { createX402Router } from './x402/paywall.ts'
 import { buildLlmsTxtX402Section, createX402CatalogHandler } from './x402/catalog.ts'
 import { createDynamicX402Spawner, dispatchDynamicMcpTool, handleDynamicX402NodeHttp, type DynamicSpawnerDeps } from './x402/dynamic-spawner.ts'
@@ -132,6 +133,8 @@ const handleX402Catalog = createX402CatalogHandler({
           url: staticSpec.path,
           headers: req.headers,
           rawBody: JSON.stringify(args ?? {}),
+          remoteAddress: req.socket?.remoteAddress,
+          isMcpToolCall: true,
         })
       : await dispatchDynamicMcpTool(toolName, args ?? {}, req.headers, x402DynamicDeps)
     if (!result) return null
@@ -140,7 +143,18 @@ const handleX402Catalog = createX402CatalogHandler({
     if (typeof pr === 'string' && pr) {
       try { paymentResponse = JSON.parse(Buffer.from(pr, 'base64').toString('utf8')) } catch {}
     }
-    return { status: result.status, body: result.body, ...(paymentResponse ? { paymentResponse } : {}) }
+    const trialActive = (result.headers['X-FTL-Trial'] ?? result.headers['x-ftl-trial']) === 'active'
+    const trialRemRaw = result.headers['X-FTL-Trial-Remaining'] ?? result.headers['x-ftl-trial-remaining']
+    const trialClaim = result.headers['X-FTL-Zero-SDK-Claim'] ?? result.headers['x-ftl-zero-sdk-claim'] ?? 'https://holosol.xyz/x402/claim'
+    const trial = trialActive
+      ? { active: true, remaining: Number(trialRemRaw ?? 0), limit: 3, claimUrl: trialClaim }
+      : undefined
+    return {
+      status: result.status,
+      body: result.body,
+      ...(paymentResponse ? { paymentResponse } : {}),
+      ...(trial ? { trial } : {}),
+    }
   },
 })
 const started = Date.now()
@@ -412,6 +426,19 @@ export function startApi(port: number) {
     try {
       if (await handleX402Catalog(req, res, url, body)) return
       if (await handleDynamicX402NodeHttp(req, res, url, body, x402DynamicDeps)) return
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/x402/games') {
+        const lastSlot = () => {
+          const sol = laneStatus().find(l => l.lane === 'geyser-primary' && l.chain === 'solana')
+          return typeof sol?.lastSlot === 'number' ? sol.lastSlot : null
+        }
+        const payload = buildFtlGamesCatalog({ db, lastSlot, composerProgramId: config.lpZapProgramId })
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*',
+        }).end(req.method === 'HEAD' ? '' : JSON.stringify(payload))
+        return
+      }
       if (req.method === 'GET' && url.pathname === '/api/x402/stats') {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({
           ...x402Router.paywall.getStats(),
@@ -428,6 +455,7 @@ export function startApi(port: number) {
           url: req.url ?? x402Spec.path,
           headers: req.headers,
           rawBody: method === 'POST' ? Buffer.from(body, 'utf8') : undefined,
+          remoteAddress: req.socket?.remoteAddress,
         })
         if (result.status === 204) { res.writeHead(204, result.headers).end(); return }
         res.writeHead(result.status, result.headers).end(JSON.stringify(result.body))

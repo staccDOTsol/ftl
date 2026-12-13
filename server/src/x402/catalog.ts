@@ -197,6 +197,12 @@ export interface X402ToolExecutionResult {
   status: number
   body: Record<string, unknown>
   paymentResponse?: Record<string, unknown>
+  trial?: {
+    active: boolean
+    remaining: number
+    limit: number
+    claimUrl: string
+  }
 }
 
 export interface X402CatalogOptions {
@@ -1892,6 +1898,72 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
               req,
             })
             if (execResult) {
+              if (execResult.status === 402) {
+                const priceUsd = formatMicroUsdcToUsd(ep.priceUsdcMicro)
+                const endpointUrl = `${cfg.origin}${ep.path}`
+                const errObj = isPlainObject(execResult.body.error) ? execResult.body.error : undefined
+                const reasonCode = typeof errObj?.code === 'string' ? errObj.code : 'payment_required'
+                const compactQuote = {
+                  paymentRequired: true,
+                  code: reasonCode,
+                  x402Version: 2,
+                  tool: mcpToolNameForEndpoint(ep),
+                  endpoint: endpointUrl,
+                  method: ep.method,
+                  priceUsdcMicro: ep.priceUsdcMicro,
+                  priceUsd,
+                  zeroSdkUnlock: {
+                    claimUrl: `${cfg.holosolOrigin}/x402/claim`,
+                    sessionHeader: 'X-Holosol-Session',
+                    bearerHeader: 'Authorization: Bearer <token>',
+                    how: 'Send SOL/USDC/USDT/USDG on Solana or any of 13 EVM chains, POST txHash to https://holosol.xyz/x402/claim, then pass X-Holosol-Session: <token> or Authorization: Bearer <token>.',
+                  },
+                  accepts: buildAcceptsForAmount(ep.priceUsdcMicro, cfg.facilitators).map(a => ({
+                    facilitator: a.extra.facilitatorName,
+                    network: a.network,
+                    amount: a.amount,
+                    asset: a.asset,
+                    payTo: a.payTo,
+                    feePayer: a.extra.feePayer,
+                  })),
+                  guidance: `Pay $${priceUsd} USDC via x402 v2 (0 SOL gas) or mint a universal Holosol session token at POST ${cfg.holosolOrigin}/x402/claim and pass X-Holosol-Session: <token>.`,
+                }
+                sendJson(
+                  res,
+                  200,
+                  {
+                    jsonrpc: '2.0',
+                    id,
+                    result: {
+                      isError: true,
+                      content: [{ type: 'text', text: JSON.stringify(compactQuote) }],
+                      structuredContent: compactQuote,
+                    },
+                  },
+                  { ...headers, 'cache-control': 'no-store' },
+                )
+                return true
+              }
+
+              const trialHeaders: Record<string, string> = execResult.trial?.active
+                ? {
+                    'X-FTL-Trial': 'active',
+                    'X-FTL-Trial-Remaining': String(execResult.trial.remaining),
+                    'X-FTL-Zero-SDK-Claim': execResult.trial.claimUrl,
+                  }
+                : {}
+              const structuredOut = execResult.trial?.active
+                ? { ...execResult.body, trial: execResult.trial }
+                : execResult.body
+              const contentBlocks: { type: 'text'; text: string }[] = [
+                { type: 'text', text: JSON.stringify(execResult.body) },
+              ]
+              if (execResult.trial?.active) {
+                contentBlocks.push({
+                  type: 'text',
+                  text: `FTL Free Trial: ${execResult.trial.remaining}/${execResult.trial.limit} free read calls remaining (24h). Continue with x402 v2 USDC (0 SOL gas) or mint a universal Holosol session token via POST ${execResult.trial.claimUrl} and pass X-Holosol-Session: <token>.`,
+                })
+              }
               sendJson(
                 res,
                 200,
@@ -1900,11 +1972,11 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
                   id,
                   result: {
                     isError: execResult.status >= 400,
-                    content: [{ type: 'text', text: JSON.stringify(execResult.body) }],
-                    structuredContent: execResult.body,
+                    content: contentBlocks,
+                    structuredContent: structuredOut,
                   },
                 },
-                { ...headers, 'cache-control': 'no-store' },
+                { ...headers, ...trialHeaders, 'cache-control': 'no-store' },
               )
               return true
             }

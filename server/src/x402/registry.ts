@@ -14,6 +14,7 @@ import { walletsTopLpsEndpoint } from './endpoints/wallets-top-lps.ts'
 import { holdingsXrayEndpoint } from './endpoints/holdings-xray.ts'
 import { tokenSafetyEndpoint } from './endpoints/token-safety.ts'
 import { idlDecodeEndpoint } from './endpoints/idl-decode.ts'
+import { FTL_GAME_ENDPOINTS } from './games.ts'
 
 export const FTL_X402_ENDPOINTS: readonly X402EndpointSpec[] = Object.freeze([
   lpZapInEndpoint,
@@ -30,4 +31,5 @@ export const FTL_X402_ENDPOINTS: readonly X402EndpointSpec[] = Object.freeze([
   holdingsXrayEndpoint,
   tokenSafetyEndpoint,
   idlDecodeEndpoint,
+  ...FTL_GAME_ENDPOINTS,
 ])

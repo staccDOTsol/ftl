@@ -48,7 +48,7 @@ export const PINNED_FACILITATORS: readonly FacilitatorConfig[] = [
   },
 ] as const
 
-export type X402AuthKind = 'x402' | 'holosol-session' | 'fleet-bypass'
+export type X402AuthKind = 'x402' | 'holosol-session' | 'fleet-bypass' | 'trial'
 
 export interface X402PaymentReceipt {
   authKind: X402AuthKind
@@ -291,6 +291,9 @@ export interface X402PaywallOptions {
   maxBodyBytes?: number
   settleBeforeHandler?: boolean
   services?: Record<string, unknown>
+  trialLimitPerIp?: number
+  trialWindowMs?: number
+  trialEligiblePaths?: readonly string[]
   now?: () => number
 }
 
@@ -299,6 +302,8 @@ export interface X402RequestInput {
   url: string
   headers: Record<string, string | string[] | undefined>
   rawBody?: string | Buffer
+  remoteAddress?: string
+  isMcpToolCall?: boolean
 }
 
 export interface X402HttpResult {
