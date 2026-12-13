@@ -186,11 +186,14 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
     return values
   }
   async function requestQuote() {
-    if (!owner || !version || !canOperate) throw new Error('Connect a supported wallet and choose an available operation.')
-    if (operation !== 'initialize' && !pool) throw new Error('Choose a pool first.')
-    const intent = { venue, operation, owner, ...(operation !== 'initialize' ? { pool } : {}), mintA, mintB,
-      ...(positionId ? { position: positionId } : {}), slippageBps, parameters: parameterValues(), transactionVersion: version }
+    if (!canOperate) throw new Error('Choose an available venue and operation.')
+    if (operation !== 'initialize' && !pool && owner) throw new Error('Choose a pool first.')
+    const quoteOwner = owner ?? '11111111111111111111111111111111'
+    const quoteVersion = version ?? '0'
+    const intent = { venue, operation, owner: quoteOwner, ...(operation !== 'initialize' && pool ? { pool } : {}), mintA, mintB,
+      ...(positionId ? { position: positionId } : {}), slippageBps, parameters: parameterValues(), transactionVersion: quoteVersion }
     if (operation === 'remove') {
+      if (!owner) throw new Error('Connect your wallet to quote removing a position.')
       if (!selectedPosition) throw new Error('Choose one of your positions before removing liquidity.')
       if (percentageRemoval) {
         if (!/^\d+$/.test(removeBps) || Number(removeBps) < 1 || Number(removeBps) > 10000) throw new Error('Choose the share of your position to withdraw.')
@@ -198,13 +201,20 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
     }
     const raw = (value: string, mint: string) => {
       if (!value.trim() || Number(value) === 0) return '0'
-      if (!tokens[mint] || (mint === SOL_MINT && tokens[mint].nativeSol !== nativeSol)) throw new Error('Waiting for token decimals and balances. Try again shortly.')
-      const amount = toAtomic(value, tokens[mint].decimals)
-      if (tokens[mint].owner === owner && tokens[mint].raw !== null && BigInt(amount) > BigInt(tokens[mint].raw!)) throw new Error(`Amount exceeds the ${shortMint(mint)} balance.`)
+      const decimals = tokens[mint]?.decimals ?? (mint === SOL_MINT ? 9 : mint === USDC_MINT ? 6 : 6)
+      const amount = toAtomic(value, decimals)
+      if (owner && tokens[mint]?.owner === owner && tokens[mint]?.raw !== null && BigInt(amount) > BigInt(tokens[mint].raw!)) throw new Error(`Amount exceeds the ${shortMint(mint)} balance.`)
       return amount
     }
+    let rawA = operation === 'remove' ? '0' : raw(amountA, mintA)
+    let rawB = operation === 'remove' ? '0' : raw(amountB, mintB)
+    if (operation !== 'remove' && rawA === '0' && rawB === '0') {
+      const defaultSide = mintB === SOL_MINT ? '0.1' : '1'
+      const defaultDec = tokens[mintB]?.decimals ?? (mintB === SOL_MINT ? 9 : mintB === USDC_MINT ? 6 : 6)
+      rawB = toAtomic(defaultSide, defaultDec)
+    }
     setPhase('Quoting liquidity…'); setQuote(null)
-    const response = await liquidityQuote({ ...intent, ...(operation === 'remove' ? (percentageRemoval ? { parameters: { ...intent.parameters, removeBps: Number(removeBps) } } : { liquidity }) : { amountA: raw(amountA, mintA), amountB: raw(amountB, mintB) }) })
+    const response = await liquidityQuote({ ...intent, ...(operation === 'remove' ? (percentageRemoval ? { parameters: { ...intent.parameters, removeBps: Number(removeBps) } } : { liquidity }) : { amountA: rawA, amountB: rawB }) })
     assertLiquidityQuote(response, intent)
     if (mounted.current && current.current.key === key) setQuote({ quote: response, key })
   }
@@ -284,7 +294,10 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
   const fieldControl = (field: LiquidityParameter) => <Parameter key={`${operation}:${field.name}`} field={field} value={parameters[field.name] ?? String(field.default ?? '')} disabled={locked} change={value => setParameters(previous => ({ ...previous, [field.name]: value }))} />
   return <View style={st.stack}>
     <View style={st.between}>
-      <View style={{ flex: 1, minWidth: 0, maxWidth: '100%' }}><Txt v="h2">Liquidity</Txt><Txt v="small" style={{ flexShrink: 1 }}>Open a pool, add to it, or pull your position. Every step signs with your wallet.</Txt></View>
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 200, minWidth: 0, maxWidth: '100%' }}>
+        <Txt v="h2">Liquidity</Txt>
+        <Txt v="small" style={{ flexShrink: 1, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'break-word' } as any}>Add, open, or exit LP. Wallet signs every step.</Txt>
+      </View>
       {owner ? <View style={st.pill}><View style={[st.dot, { backgroundColor: C.accent }]} /><Txt v="monoSmall" color={C.text}>{shortMint(owner)} · V{version}</Txt></View> : null}
     </View>
     {owner ? <FollowTradingWallet address={owner} /> : null}
@@ -368,8 +381,10 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
       {!batch.pending ? <Button kind="quiet" label="Stop remaining steps" disabled={busy} onPress={() => { persist(null); setQuote(null); void refreshPositions() }} /> : null}
     </View> : <View style={st.row}>
       {signer && !owner ? <Button label="Connect wallet" disabled={busy} onPress={() => void act(signer.connect)} style={{ flex: 1 }} /> : null}
-      <Button kind={quote ? 'ghost' : 'primary'} label={quote ? 'Requote' : 'Quote liquidity'} disabled={busy || !owner || !version || !canOperate} onPress={() => void act(requestQuote)} style={{ flex: 1 }} />
-      {quote ? <Button label="Review & sign" disabled={busy || quote.expiresAt <= now} onPress={() => void act(start)} style={{ flex: 1 }} /> : null}
+      <Button kind={quote ? 'ghost' : 'primary'} label={quote ? 'Requote' : 'Quote liquidity'} disabled={busy || !canOperate} onPress={() => void act(requestQuote)} style={{ flex: 1 }} />
+      {quote ? (owner && version
+        ? <Button label="Review & sign" disabled={busy || quote.expiresAt <= now} onPress={() => void act(start)} style={{ flex: 1 }} />
+        : signer ? <Button label="Connect to sign" disabled={busy} onPress={() => void act(signer.connect)} style={{ flex: 1 }} /> : null) : null}
     </View>}
     {result ? <View style={[st.quote, { borderColor: C.accent + '66' }]}><Txt v="h2" color={C.accent}>{result.operation === 'initialize' ? 'Pool opened' : result.operation === 'remove' ? 'Liquidity withdrawn' : 'Liquidity added'}</Txt><Txt v="monoSmall" selectable>Pool {result.pool}</Txt>{result.position ? <Txt v="monoSmall" selectable>Position {result.position}</Txt> : null}<View style={st.row}>{result.signatures.map((signature, i) => <Chip key={signature} label={`Transaction ${i + 1} ↗`} color={C.accent} active onPress={() => void Linking.openURL(`https://solscan.io/tx/${signature}`)} />)}</View>{result.operation === 'initialize' ? <Button label="Add liquidity to this pool" disabled={locked} onPress={() => { setPool(result.pool); setOperation('add'); setParameters({}); setQuote(null) }} /> : null}
       {result.signatures.length ? <ShareMove chain="solana" token={t.address} symbol={t.symbol || meta[t.address]?.symbol || undefined} graduated={!!t.graduatedTs} tx={result.signatures[result.signatures.length - 1]} move={{ venue: result.venue as MoveVenue, operation: result.operation, pool: result.pool, amounts: result.amounts.slice(0, 4).map(amount => ({ mint: amount.mint, amount: fromAtomic(amount.expectedRaw, amount.decimals), symbol: label(amount.mint) })) } satisfies Move} /> : null}</View> : null}
