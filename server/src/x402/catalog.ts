@@ -1521,7 +1521,7 @@ export function buildAgentCard(options?: X402CatalogOptions) {
     protocolVersion: '0.3.0',
     preferredTransport: 'HTTP+JSON',
     name: 'FTL Atomic LP & Composer Agent',
-    description: `Real-time ${cfg.venuesCount}-DEX Solana LP firehose, non-custodial mainnet lp-zap v4 atomic composer (${cfg.lpZapProgramId}, ${LP_ZAP_FEE_BPS} bp), and specialized x402 v2 Solana + Base DeFi micro-APIs powered by Holosol.`,
+    description: `Real-time ${cfg.venuesCount}-DEX Solana LP firehose, non-custodial mainnet lp-zap v4 atomic composer (${cfg.lpZapProgramId}, ${LP_ZAP_FEE_BPS} bp), and specialized x402 v2 Solana + Base DeFi micro-APIs powered by Holosol. Live telemetry: ${cfg.holosolOrigin}/pulse. On-chain T22 HX402 mint: CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D.`,
     url: cfg.origin,
     version: CATALOG_VERSION,
     provider: {
@@ -1529,16 +1529,29 @@ export function buildAgentCard(options?: X402CatalogOptions) {
       url: cfg.holosolOrigin,
     },
     documentationUrl: `${cfg.origin}/llms.txt`,
-    pulseUrl: `${cfg.holosolOrigin}/pulse`,
-    hx402Token: {
-      symbol: 'HX402',
-      mint: 'CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D',
-      decodeUrl: `${cfg.holosolOrigin}/api/x402/t22/CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D`,
-    },
     capabilities: {
       streaming: true,
       pushNotifications: false,
       stateTransitionHistory: false,
+      extensions: [
+        {
+          uri: `${cfg.origin}/.well-known/x402.json`,
+          description: `x402 v2 Solana + Base USDC micro-APIs (${cfg.endpoints.length} total; full dynamic catalog at ${cfg.origin}/api/x402/discovered) & Zero-SDK session claim at ${cfg.holosolOrigin}/x402/claim`,
+          required: false,
+          params: {
+            x402Manifest: `${cfg.origin}/.well-known/x402.json`,
+            openApi: `${cfg.origin}/openapi.json`,
+            mcpEndpoint: `${cfg.origin}/mcp`,
+            claimEndpoint: `${cfg.holosolOrigin}/x402/claim`,
+            pulseUrl: `${cfg.holosolOrigin}/pulse`,
+            hx402Mint: 'CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D',
+            lpZapProgramId: cfg.lpZapProgramId,
+            lpZapFeeBps: LP_ZAP_FEE_BPS,
+            totalSkillsCount: cfg.endpoints.length,
+            dynamicCatalogUrl: `${cfg.origin}/api/x402/discovered`,
+          },
+        },
+      ],
     },
     defaultInputModes: ['application/json'],
     defaultOutputModes: ['application/json'],
@@ -1562,38 +1575,6 @@ export function buildAgentCard(options?: X402CatalogOptions) {
       },
     },
     security: [{ x402V2: [] }, { holosolSession: [] }, { bearerAuth: [] }],
-    authentication: {
-      schemes: ['x402-v2', 'zero-sdk-plain-url', 'Bearer'],
-      x402Manifest: `${cfg.origin}/.well-known/x402.json`,
-      x402Alias: `${cfg.origin}/.well-known/x402`,
-      openApi: `${cfg.origin}/openapi.json`,
-      mcpManifest: `${cfg.origin}/.well-known/mcp.json`,
-      mcpEndpoint: `${cfg.origin}/mcp`,
-      claimEndpoint: `${cfg.holosolOrigin}/x402/claim`,
-      pulseUrl: `${cfg.holosolOrigin}/pulse`,
-      acceptedAssets: [
-        'Solana USDC (0 SOL gas via PayAI, Kobaru, Ultravioleta)',
-        'Base eip155:8453 USDC (gasless EIP-3009 via PayAI)',
-        'Holosol Zero-SDK X-Holosol-Session (funded via SOL, USDC, USDT, USDG)',
-      ],
-    },
-    lpZap: {
-      programId: cfg.lpZapProgramId,
-      feeBps: LP_ZAP_FEE_BPS,
-      custody: 'non-custodial-unsigned-v0',
-      venuesCount: cfg.venuesCount,
-    },
-    zeroSdkPlainUrl: {
-      claimEndpoint: `${cfg.holosolOrigin}/x402/claim`,
-      sessionHeader: 'X-Holosol-Session',
-      solanaSolTreasury: SOLANA_TREASURY,
-      solanaUsdcAta: SOLANA_USDC_ATA,
-      solanaUsdtAta: SOLANA_USDT_ATA,
-      solanaUsdgAta: SOLANA_USDG_ATA,
-      evmTreasury: EVM_TREASURY,
-    },
-    totalSkillsCount: cfg.endpoints.length,
-    dynamicCatalogUrl: `${cfg.origin}/api/x402/discovered`,
     skills: selectedEndpoints.map(ep => ({
       id: ep.id,
       name: normalizePaySummary(ep.summary, ep.id),
@@ -1692,6 +1673,7 @@ const CATALOG_PATHS = new Set([
   '/openapi.json',
   '/swagger.json',
   '/.well-known/mcp.json',
+  '/.well-known/mcp/server-card.json',
   '/mcp',
   '/.well-known/agent-card.json',
   '/.well-known/agent.json',
@@ -1749,7 +1731,7 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
       'x-content-type-options': 'nosniff',
       'access-control-allow-origin': '*',
       'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
-      'access-control-allow-headers': 'Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, X-Holosol-Session, X-Holosol-Fleet-Token',
+      'access-control-allow-headers': 'Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, SIGN-IN-WITH-X, X-Holosol-Session, X-Holosol-Fleet-Token, MCP-Session-Id, MCP-Protocol-Version, Last-Event-ID',
       ...extraHeaders,
     })
     res.end(headOnly ? '' : body)
@@ -1796,7 +1778,7 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
       return true
     }
 
-    if (pathname === '/.well-known/mcp.json') {
+    if (pathname === '/.well-known/mcp.json' || pathname === '/.well-known/mcp/server-card.json') {
       if (method !== 'GET' && method !== 'HEAD') {
         sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { ...headers, allow: 'GET, HEAD, OPTIONS' })
         return true

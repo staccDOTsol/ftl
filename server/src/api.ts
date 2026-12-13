@@ -482,7 +482,7 @@ export function startApi(port: number) {
     res.setHeader('access-control-allow-origin', '*')
     res.setHeader(
       'access-control-allow-headers',
-      'content-type, authorization, accept, payment-signature, x-payment, sign-in-with-x, x-holosol-session, x-holosol-session-url, x-holosol-fleet-token, x-holosol-force-402, mcp-session-id, x-ftl-pubkey, x-ftl-ts, x-ftl-sig',
+      'content-type, authorization, accept, payment-signature, x-payment, sign-in-with-x, x-holosol-session, x-holosol-session-url, x-holosol-fleet-token, x-holosol-force-402, mcp-session-id, mcp-protocol-version, last-event-id, x-ftl-pubkey, x-ftl-ts, x-ftl-sig',
     )
     res.setHeader(
       'access-control-expose-headers',
