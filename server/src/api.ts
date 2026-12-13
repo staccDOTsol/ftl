@@ -21,6 +21,7 @@ import { createPoolStatsHandler } from './solana/pool-stats.ts'
 import { createSolanaWrapHandler } from './solana/wrap.ts'
 import { createSolanaZapHandler } from './solana/zap.ts'
 import { createTokenMetaHandler, type TokenMetaRecord } from './solana/token-meta.ts'
+import { solanaDasFetch, solanaRpcFetch } from './solana/holosol-rpc.ts'
 import { validPublicKey } from './solana/router.ts'
 import type { Chain, ClientMsg, FlowEvent, Kind, ServerMsg, Status } from '../../shared/types.ts'
 import { getProgram, getProgramIdl, listPrograms, programBus } from './solana/program-service.ts'
@@ -28,26 +29,26 @@ import { validProgram } from './solana/program-observation.ts'
 import type { ProgramUpdate } from '../../shared/programs.ts'
 
 const handleSolanaRouter = createSolanaRouterHandler({ routerUrl: config.solanaRouterUrl,
-  rpcUrl: config.solanaRpc, quoteRpcUrl: config.solanaQuoteRpc, selfRouter: config.solanaSelfRouter, composerProgramId: config.lpZapProgramId })
+  rpcUrl: config.solanaRpc, quoteRpcUrl: config.solanaQuoteRpc, selfRouter: config.solanaSelfRouter, composerProgramId: config.lpZapProgramId, fetch: solanaRpcFetch, quoteFetch: solanaRpcFetch })
 // Wallet holdings read the same server-side RPC and FTL's own token and pool
 // rows; the hot() ranking below feeds the buy suggestions.
 // Venue-published pool yield (TVL, volume, fee APR) over the same bounded transport.
 const handlePoolStats = createPoolStatsHandler()
-const handleSolanaHoldings = createSolanaHoldingsHandler({ rpcUrl: config.solanaQuoteRpc, positions: handleSolanaRouter.positions, catalog: {
+const handleSolanaHoldings = createSolanaHoldingsHandler({ rpcUrl: config.solanaQuoteRpc, fetch: solanaRpcFetch, positions: handleSolanaRouter.positions, catalog: {
   token: mint => getToken('solana', mint),
   pools: (mint, limit) => (db.prepare('SELECT * FROM pools WHERE chain = ? AND token = ? ORDER BY funded DESC, created_ts DESC LIMIT ?').all('solana', mint, limit) as any[]).map(rowToPool),
   hot: limit => hot(new URLSearchParams({ chain: 'solana', limit: String(limit) })),
 } })
-const handleSolanaWrap = createSolanaWrapHandler({ rpcUrl: config.solanaQuoteRpc })
+const handleSolanaWrap = createSolanaWrapHandler({ rpcUrl: config.solanaQuoteRpc, fetch: solanaRpcFetch })
 // Simple liquidity: plan (pool choice + split + quotes) and per-step build of
 // SOL → LP and LP → SOL over the router handler's own quote and build paths.
-const handleSolanaZap = createSolanaZapHandler({ rpcUrl: config.solanaQuoteRpc, router: handleSolanaRouter, composerProgramId: config.lpZapProgramId, catalog: {
+const handleSolanaZap = createSolanaZapHandler({ rpcUrl: config.solanaQuoteRpc, fetch: solanaRpcFetch, router: handleSolanaRouter, composerProgramId: config.lpZapProgramId, catalog: {
   token: mint => getToken('solana', mint),
   pools: (mint, limit) => (db.prepare('SELECT * FROM pools WHERE chain = ? AND token = ? ORDER BY funded DESC, created_ts DESC LIMIT ?').all('solana', mint, limit) as any[]).map(rowToPool),
 } })
 // Symbol / name / image / decimals for any mint, FTL row → DAS → mint account;
 // DAS answers are written back through setTokenMeta like the enrichment queue.
-const handleTokenMeta = createTokenMetaHandler({ dasUrl: config.solanaDasRpc, rpcUrl: config.solanaRpc, catalog: {
+const handleTokenMeta = createTokenMetaHandler({ dasUrl: config.solanaDasRpc, rpcUrl: config.solanaRpc, fetch: solanaDasFetch, catalog: {
   token: mint => getToken('solana', mint),
   tokenProgram: mint => { try { return (db.prepare('SELECT program_id FROM research_holder_state WHERE mint = ?').get(mint) as any)?.program_id ?? null } catch { return null } },
   learn: (mint, meta, complete) => setTokenMeta('solana', mint, meta, complete),

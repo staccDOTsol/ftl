@@ -8,6 +8,7 @@ import { config } from '../config.ts'
 import { db } from '../db.ts'
 import { bus } from '../hub.ts'
 import type { SwapStreamEvent } from './swaps.ts'
+import { solanaDasFetch } from './holosol-rpc.ts'
 
 export const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
 export const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
@@ -599,7 +600,7 @@ export async function attemptHolderBootstrap(mint: string, options: { rpcUrl?: s
   let pageAccounts = 0
   let dbGrowthBytes = 0
   try {
-    const response = await (options.fetcher ?? fetch)(rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
+    const response = await (options.fetcher ?? solanaDasFetch)(rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getProgramAccounts', params: [row.program_id,
         { encoding: 'base64', commitment: 'finalized', withContext: true,
           dataSlice: { offset: 0, length: 109 }, filters: [{ memcmp: { offset: 0, bytes: mint } }] }] }),

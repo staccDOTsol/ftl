@@ -44,7 +44,7 @@ const pool = (address: string, venue: string, extra: Partial<PoolSummary> = {}):
 // ---- wire helpers: a V1 carrying arbitrary instructions, so built swaps and
 // deposits can carry the exact u64 amounts a composer must locate -----------
 const SYSTEM = '1'.repeat(32)
-const COMPOSER = '9D2CVzKrvB8MYXZhZzRS3a7BdDBbdzVKqFd82QnVVzjA'
+const COMPOSER = 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
 const u64le = (value: bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(value); return b }
 function venueV1(ixs: { programId: string; data: Buffer }[]): string {
   const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7))
@@ -370,7 +370,7 @@ test('composed: the composer turns both zap-in steps into one transaction, sized
   const plan = (await request('/api/zap/solana/plan', planIn())).data
   assert.equal(plan.mode, 'composed')
   assert.equal(plan.composerProgramId, COMPOSER)
-  assert.equal(plan.composerFeeBps, 10)
+  assert.equal(plan.composerFeeBps, 1)
   assert.equal(plan.composerFeeRecipient, FEE_RECIPIENT)
   assert.equal(plan.estimate.networkFeeSolApprox, '0.000005', 'one transaction, one base fee')
   const r = await request('/api/zap/solana/build', { planId: plan.planId, owner: OWNER, step: 0 })

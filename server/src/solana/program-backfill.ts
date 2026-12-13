@@ -6,6 +6,7 @@
 import { db, getCursor, setCursor } from '../db.ts'
 import { bus } from '../hub.ts'
 import { TOKEN_PROGRAM, TOKEN_2022_PROGRAM, recordKnownTokenProgram, recordToken2022RawEvidence } from './holders.ts'
+import { solanaDasFetch } from './holosol-rpc.ts'
 
 const EVENT_CURSOR = 'holder:program:event:last'
 const EVENT_DONE = 'holder:program:event:done'
@@ -221,7 +222,7 @@ export async function stepProgramBackfill(options: { rpcUrl?: string; fetcher?: 
   let successfulHttp = false
   let retryAfterMs = 0
   try {
-    const response = await (options.fetcher ?? fetch)(rpcUrl, {
+    const response = await (options.fetcher ?? solanaDasFetch)(rpcUrl, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts', params: [
         mints, { encoding: 'base64', commitment: 'finalized' },

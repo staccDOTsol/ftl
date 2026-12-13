@@ -15,6 +15,8 @@ const METHODS = new Set(['getAccountInfo', 'getBalance', 'getTokenAccountsByOwne
 type Options = { routerUrl?: string; rpcUrl?: string; selfRouter?: boolean;
   /** RPC endpoint for the direct router's pool reads; falls back to rpcUrl. */
   quoteRpcUrl?: string;
+  /** Optional fetch wrapper for the direct router's Connection/RPC calls. */
+  quoteFetch?: typeof fetch;
   /** lp-zap composer program id; enables composed multi-hop direct routes. */
   composerProgramId?: string;
   localRouter?: Pick<DirectSolanaRouter, 'quote' | 'swap'>; fetch?: typeof fetch; now?: () => number }
@@ -240,7 +242,7 @@ export function createSolanaRouterHandler(options: Options) {
   async function direct() {
     if (options.localRouter) return options.localRouter
     if (!quoteRpcUrl) throw new RequestError(503, 'Solana trading RPC is not configured')
-    directPromise ??= import('./self-router.ts').then(module => new module.DirectSolanaRouter(quoteRpcUrl, { composerProgramId: options.composerProgramId }))
+    directPromise ??= import('./self-router.ts').then(module => new module.DirectSolanaRouter(quoteRpcUrl, { composerProgramId: options.composerProgramId, ...(options.quoteFetch ? { rpc: { fetch: options.quoteFetch } } : {}) }))
     return directPromise
   }
   function localIntent(q: URLSearchParams): LocalIntent {

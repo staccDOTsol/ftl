@@ -1,6 +1,6 @@
 // Client for the lp-zap composer program: one `compose` instruction that CPIs
 // a sequence of opaque venue instructions, patches later amounts from real
-// balance deltas, charges 0.1% in kind per fee'd hop and checks the outcome.
+// balance deltas, charges 1 bp in kind per fee'd hop and checks the outcome.
 // The byte layout mirrors lp-zap/src/layout.rs exactly; every structural
 // limit the program enforces is enforced here first so a bad description
 // never reaches a wallet.
@@ -15,8 +15,8 @@ import { unsignedV0, unsignedV1 } from './self-router.ts'
 export const FEE_RECIPIENT = new PublicKey('331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth')
 /** Program id declared in lp-zap/src/lib.rs. Deployments pick theirs from
  * LP_ZAP_PROGRAM_ID; this constant is only the source's declared id. */
-export const LP_ZAP_DECLARED_PROGRAM_ID = '9D2CVzKrvB8MYXZhZzRS3a7BdDBbdzVKqFd82QnVVzjA'
-export const FEE_BPS = 10n
+export const LP_ZAP_DECLARED_PROGRAM_ID = 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
+export const FEE_BPS = 1n
 export const BPS_DENOMINATOR = 10_000n
 
 export const TAG_COMPOSE = 0
@@ -160,7 +160,7 @@ export function decodeCompose(bytes: Uint8Array): ComposeDescription {
 
 // ---- fee helpers ------------------------------------------------------------
 
-/** The fee the program takes from a hop's positive delta (floor, 10 bps). */
+/** The fee the program takes from a hop's positive delta (floor, 1 bp). */
 export const composerFee = (delta: bigint): bigint => delta > 0n ? delta * FEE_BPS / BPS_DENOMINATOR : 0n
 /** What the next hop (or the wallet) actually sees after the in-kind fee. */
 export const afterComposerFee = (delta: bigint): bigint => delta - composerFee(delta)
@@ -168,9 +168,9 @@ export const afterComposerFee = (delta: bigint): bigint => delta - composerFee(d
 export function hopEstimates(grossOuts: bigint[]): { gross: bigint; fee: bigint; net: bigint }[] {
   return grossOuts.map(gross => ({ gross, fee: composerFee(gross), net: afterComposerFee(gross) }))
 }
-/** Venue min_out for the final hop so that min_out minus the fee still
- * covers the user's minimum: ceil(userMin * 1000 / 999). */
-export const finalHopMinimum = (userMin: bigint): bigint => (userMin * 1000n + 998n) / 999n
+/** Venue min_out for the final hop so that min_out minus the 1 bp fee still
+ * covers the user's minimum: ceil(userMin * 10000 / 9999). */
+export const finalHopMinimum = (userMin: bigint): bigint => (userMin * 10_000n + 9_998n) / 9_999n
 
 /** The fee recipient's canonical ATA for a Token or Token-2022 mint. */
 export function feeAta(mint: PublicKey, tokenProgram: PublicKey = TOKEN_PROGRAM_ID): PublicKey {

@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
 import { config, redact } from '../config.ts'
+import { solanaRpcFetch } from './holosol-rpc.ts'
 import { ProgramIndex } from './program-index.ts'
 import { observePrograms, rpcDiscoveryTransaction } from './program-observation.ts'
 import { venueOf } from './programs.ts'
@@ -82,7 +83,7 @@ async function bootstrap() {
   for (const { tx } of signatures) {
     if (db.prepare("SELECT 1 FROM program_bootstrap WHERE signature=? AND state='done'").get(tx)) continue
     try {
-      const response = await fetch(config.solanaRpc, { method: 'POST', headers: { 'content-type': 'application/json' },
+      const response = await solanaRpcFetch(config.solanaRpc, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTransaction', params: [tx, { encoding: 'json', commitment: 'confirmed', maxSupportedTransactionVersion: 1 }] }), signal: AbortSignal.timeout(15_000) })
       const json = await response.json() as any
       if (!response.ok || json.error) throw new Error('receipt replay unavailable')

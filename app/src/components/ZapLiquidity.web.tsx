@@ -443,7 +443,7 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
 // one transaction and its fee is taken in kind on the swapped side. Signing
 // needs one acknowledgement per browser and composer program, like swaps.
 function ComposedZapNotice({ plan, acknowledged, onAcknowledge }: { plan: ZapPlan; acknowledged: boolean; onAcknowledge: () => void }) {
-  const program = plan.composerProgramId, recipient = plan.composerFeeRecipient, feeBps = plan.composerFeeBps ?? 10
+  const program = plan.composerProgramId, recipient = plan.composerFeeRecipient, feeBps = plan.composerFeeBps ?? 1
   const inLabel = plan.direction === 'in'
   return <View style={st.composerBox} accessibilityRole="summary" accessibilityLabel="Composed zap disclosure">
     <Txt v="label" color={C.text}>One signature · composed through lp-zap</Txt>
