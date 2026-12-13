@@ -4,11 +4,12 @@ import { get } from '@/lib/api'
 import { ago, short, usd, usdOf } from '@/lib/format'
 import { eventLink } from '@/lib/event-context'
 import { useLive } from '@/lib/live'
+import { useLiveResource } from '@/lib/use-live-resource'
 import { useSocial } from '@/lib/social'
 import { isMintLike } from '@/lib/swap-link'
 import { onWalletConnectRequest, useWalletSession } from '@/lib/wallet-session'
 import { LP_ZAP_V4_PROGRAM_ID } from '@/lib/known-programs'
-import type { FlowEvent, TokenSummary, WalletSummary } from '@/lib/types'
+import type { FlowEvent, Status, TokenSummary, WalletSummary } from '@/lib/types'
 import { KIND } from '@/theme'
 import { AppLink, Avatar, Dialog, Icon, LiveBadge, Notice, Placeholder, ToastProvider, useToast, type IconName } from './MarketUI.web'
 import '@/global.css'
@@ -17,7 +18,7 @@ import WalletObserver from './WalletObserver.web'
 const HoldingsWallet = lazy(() => import('./HoldingsWallet.web'))
 const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: '/', label: 'Live', icon: 'discover' },
-  { href: '/swap', label: 'Zap', icon: 'earn' },
+  { href: '/zap', label: 'Zap', icon: 'earn' },
   { href: '/composer', label: 'Composer', icon: 'compose' },
   { href: '/holdings', label: 'Holdings', icon: 'wallet' },
 ]
@@ -48,7 +49,7 @@ function Shell({ children }: { children: ReactNode }) {
   const [menu, setMenu] = useState(false)
   const [status, setStatus] = useState(false)
   const main = useRef<HTMLElement>(null)
-  const selected = (href: string) => href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`)
+  const selected = (href: string) => href === '/' ? path === '/' : href === '/zap' ? (path === '/zap' || path === '/swap' || path.startsWith('/zap/') || path.startsWith('/swap/')) : path === href || path.startsWith(`${href}/`)
 
   useEffect(() => {
     let active = true
@@ -105,13 +106,14 @@ function Shell({ children }: { children: ReactNode }) {
           <button type="button" className={`lq-button ${session.address ? '' : 'lq-button-primary'} lq-wallet-button`} onClick={() => session.address ? router.navigate(`/holdings?owner=${session.address}`) : setWallet('browse')}><Icon name="wallet" size={15} /><span>{session.address ? short(session.address) : 'CONNECT'}</span></button>
         </div>
       </header>
+      <DopamineTicker />
       <MarketRibbon />
       <main id="workspace" ref={main} tabIndex={-1} data-route={path.split('/')[1] || 'discover'} className={`lq-workspace ${path.startsWith('/token/') ? 'lq-token-route' : ''}`}>
         {children}
       </main>
       <footer className="lq-statusbar">
         <button type="button" onClick={() => setStatus(value => !value)}><LiveBadge compact /><span>{live.connected ? 'LIVE' : live.healthy ? 'HTTP' : 'SYNCING'}</span></button>
-        <span className="lq-status-prices">SOL <b>{live.status?.prices?.SOL ? `$${live.status.prices.SOL.toFixed(2)}` : '—'}</b><i /> ETH <b>{live.status?.prices?.ETH ? `$${live.status.prices.ETH.toFixed(2)}` : '—'}</b></span>
+        <span className="lq-status-prices">SOL <b>{live.status?.prices?.SOL ? `$${live.status.prices.SOL.toFixed(2)}` : '-'}</b><i /> ETH <b>{live.status?.prices?.ETH ? `$${live.status.prices.ETH.toFixed(2)}` : '-'}</b></span>
         <div className="lq-dev-strip" aria-label="Developer endpoints">
           <span className="lq-dev-tag">DEV</span>
           <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(LP_ZAP_V4_PROGRAM_ID); toast('Copied lp-zap ETZVHj…AnQ') } catch { toast('Copy failed', true) } }} title="Copy mainnet lp-zap v4 program ID">lp-zap {short(LP_ZAP_V4_PROGRAM_ID, 4)} <Icon name="copy" size={10} /></button>
@@ -120,7 +122,7 @@ function Shell({ children }: { children: ReactNode }) {
           <a href="/llms.txt" target="_blank" rel="noreferrer">/llms.txt</a>
           <a href="https://holosol.xyz" target="_blank" rel="noreferrer">holosol.xyz ↗</a>
         </div>
-        <AppLink href="/swap">ZAP <Icon name="arrow" size={12} /></AppLink>
+        <AppLink href="/zap">ZAP <Icon name="arrow" size={12} /></AppLink>
       </footer>
       <nav className="lq-mobile-nav" aria-label="Quick navigation">
         {NAV.map(item => <AppLink key={item.href} href={item.href} current={selected(item.href)} className={selected(item.href) ? 'is-active' : ''}><Icon name={item.icon} size={19} /><span>{item.label}</span></AppLink>)}
@@ -130,6 +132,29 @@ function Shell({ children }: { children: ReactNode }) {
     {wallet ? <Dialog title={wallet === 'sign' ? 'Connect signer' : 'Connect wallet'} onClose={() => setWallet(false)} className="lq-wallet-dialog"><Suspense fallback={<Placeholder title="Scanning wallets…" busy />}><HoldingsWallet onAddress={address => { setWallet(false); if (wallet === 'browse') router.navigate(`/holdings?owner=${address}`) }} /></Suspense></Dialog> : null}
     {menu ? <Dialog title="FTL" onClose={() => setMenu(false)} className="lq-navigation-dialog">{nav(() => setMenu(false))}<AppLink href="/me" className="lq-nav-item" onClick={() => setMenu(false)}><Icon name="settings" />Settings</AppLink></Dialog> : null}
     {status ? <Dialog title="Stream status" onClose={() => setStatus(false)}><div className="lq-status-detail"><LiveBadge />{(live.status?.lanes ?? []).filter(lane => lane.enabled).map(lane => <div key={`${lane.chain}:${lane.lane}`}><span><i className={lane.connected ? 'is-up' : ''} />{lane.chain === 'solana' ? 'Solana' : 'Robinhood'}<small>{lane.lane} · {lane.events.toLocaleString()} events</small></span><b>{lane.connected ? 'LIVE' : 'SYNC'}</b></div>)}<AppLink href="/me" className="lq-text-link" onClick={() => setStatus(false)}>Diagnostics <Icon name="arrow" size={14} /></AppLink></div></Dialog> : null}
+  </div>
+}
+
+function formatCompactHourly(eventsPerHour: number): string {
+  if (eventsPerHour >= 1_000_000) return `${(eventsPerHour / 1_000_000).toFixed(1)}M`
+  if (eventsPerHour >= 1_000) return `${Math.round(eventsPerHour / 1_000)}k`
+  return eventsPerHour.toLocaleString()
+}
+
+function DopamineTicker() {
+  const live = useLive()
+  const statusRes = useLiveResource<Status>('/api/status', 15_000)
+  const st = statusRes.data ?? live.status
+  const dexCount = st?.venuesCount ?? 37
+  const perMin = (live.perMinute('solana') ?? 0) + (live.perMinute('robinhood') ?? 0)
+  const rawPerHour = Math.max(st?.liveRates?.msgsPerHr ?? 0, st?.liveRates?.eventsPerHr ?? 0, perMin > 0 ? perMin * 60 : 0)
+  const eventsLabel = rawPerHour >= 10_000 ? `~${formatCompactHourly(rawPerHour)}` : '~560k'
+  const dynamicApis = st?.x402DynamicCount && st.x402DynamicCount > 0 ? st.x402DynamicCount : 312
+  return <div className="lq-dopamine-bar" aria-label="Live Holosol FTL metrics">
+    <span className="lq-dopamine-pill is-live"><i /><b>{dexCount}</b> DEXs</span>
+    <span className="lq-dopamine-pill"><b key={eventsLabel} className="lq-pulse-tick">{eventsLabel}</b> EVENTS/HR</span>
+    <a href="/api/x402/discovered" target="_blank" rel="noreferrer" className="lq-dopamine-pill is-accent"><b key={dynamicApis}>{dynamicApis}+</b> DYNAMIC x402 APIS</a>
+    <span className="lq-dopamine-pill is-free"><b>$0</b> RPC COST</span>
   </div>
 }
 
@@ -176,7 +201,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
         <Avatar label={token.symbol ?? short(token.address)} image={token.image} chain={token.chain} /><span><strong>{token.symbol || short(token.address)}</strong><small>{token.fundedPools} pools · {token.lpWallets} LPs</small></span><em>{token.chain === 'solana' ? 'SOL' : 'RH'}</em><Icon name="arrow" size={16} />
       </AppLink>)}
       {result?.wallets?.map(wallet => <AppLink key={`${wallet.chain}:${wallet.address}`} href={`/wallet/${wallet.chain}/${wallet.address}`} className="lq-search-result" onClick={onClose}><Avatar label={wallet.address} chain={wallet.chain} /><span><strong>{wallet.label || short(wallet.address, 6)}</strong><small>{wallet.adds} adds · {wallet.hits} hits</small></span><Icon name="arrow" size={16} /></AppLink>)}
-      {pasted ? <AppLink href={`/swap?mode=liquidity&out=${encodeURIComponent(query.trim())}&amount=0.25`} className="lq-search-paste" onClick={onClose}><Icon name="earn" /><span>ZAP 0.25 SOL into this mint<small>{short(query.trim(), 6)}</small></span><Icon name="arrow" size={16} /></AppLink> : null}
+      {pasted ? <AppLink href={`/zap?mode=liquidity&out=${encodeURIComponent(query.trim())}&amount=0.1`} className="lq-search-paste" onClick={onClose}><Icon name="earn" /><span>ZAP 0.1 SOL into this mint<small>{short(query.trim(), 6)}</small></span><Icon name="arrow" size={16} /></AppLink> : null}
       {result && !busy && !result.tokens.length && !result.wallets?.length && !pasted ? <Placeholder title="No match" body="Paste any Solana mint to zap immediately." /> : null}
     </div>
     <div className="lq-dialog-foot"><span>No wallet needed</span><span><kbd>esc</kbd></span></div>

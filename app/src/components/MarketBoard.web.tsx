@@ -29,7 +29,7 @@ export function MarketBoard({ tokens, emptyAction, max = 16 }: { tokens: TokenSu
           <div role="cell" className="lq-score-cell"><strong key={Math.round(token.score)} className="lq-score-number lq-pulse-tick">{Math.round(token.score).toLocaleString()}</strong><MiniBars values={history} /></div>
           <div role="cell" className="lq-trade-cell">
             {token.chain === 'solana'
-              ? <AppLink href={`/swap?mode=liquidity&out=${token.address}&amount=0.25`} className="lq-zap-cta" label={`Zap ${label}`}>ZAP <Icon name="arrow" size={12} /></AppLink>
+              ? <AppLink href={`/zap?mode=liquidity&out=${token.address}&amount=0.1`} className="lq-zap-cta" label={`Zap ${label}`}>ZAP <Icon name="arrow" size={12} /></AppLink>
               : <AppLink href={`/token/${token.chain}/${token.address}`} className="lq-quick-trade" label={`Open ${label}`}>OPEN <Icon name="arrow" size={12} /></AppLink>}
           </div>
         </div>
@@ -41,7 +41,7 @@ export function MarketBoard({ tokens, emptyAction, max = 16 }: { tokens: TokenSu
 
 export function MiniBars({ values }: { values?: number[] }) {
   const bars = useMemo(() => values ? Array.from({ length: 12 }, (_, i) => values.slice(Math.floor(i * values.length / 12), Math.floor((i + 1) * values.length / 12)).reduce((a, b) => a + b, 0)) : null, [values])
-  if (!bars || bars.every(value => value === 0)) return <span className="lq-bars-empty">—</span>
+  if (!bars || bars.every(value => value === 0)) return <span className="lq-bars-empty">-</span>
   const max = Math.max(1, ...bars)
   return <span className="lq-mini-bars" role="img" aria-label={`${values?.reduce((a, b) => a + b, 0)} moves in last minute`}>
     {bars.map((bar, index) => <i key={index} style={{ height: `${Math.max(7, bar / max * 100)}%`, opacity: bar ? .45 + index / 20 : .12 }} />)}

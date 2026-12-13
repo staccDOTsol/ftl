@@ -562,10 +562,15 @@ export function startApi(port: number) {
       if (req.method === 'GET') {
         if (b === 'status') {
           const s = status()
+          const dynamicCount = x402Spawner.listRecords().length
           out = {
             ...s,
             dropped: counters.dropped(),
             liveRates: buildLiveRates(s),
+            venuesCount: solanaProgramIds.length,
+            x402DynamicCount: dynamicCount,
+            x402TotalCount: 17 + dynamicCount,
+            rpcCostUsd: 0,
           }
         }
         else if (b === 'venues' && c === 'solana' && !d) {

@@ -258,6 +258,11 @@ export interface Status {
   clients: number
   eventsStored: number
   prices?: Record<string, number>
+  venuesCount?: number
+  x402DynamicCount?: number
+  x402TotalCount?: number
+  rpcCostUsd?: number
+  liveRates?: { uptimeSec?: number; msgsPerHr?: number; eventsPerHr?: number; mibPerHr?: number; filterPrograms?: number }
   researchStream?: {
     connected: boolean
     trackedMints: number

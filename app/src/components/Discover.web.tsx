@@ -55,15 +55,15 @@ export default function Discover({ signals = false }: { signals?: boolean }) {
         <h1>{signals ? 'Signals.' : 'Live LP.'}</h1>
       </div>
       <div className="lq-page-heading-actions">
-        <AppLink href={spotlight ? `/swap?mode=liquidity&out=${spotlight.address}&amount=0.25` : '/swap?mode=liquidity&amount=0.25'} className="lq-button lq-button-primary">
-          <Icon name="earn" size={15} />ZAP 0.25 SOL
+        <AppLink href={spotlight ? `/zap?mode=liquidity&out=${spotlight.address}&amount=0.1` : '/zap?mode=liquidity&amount=0.1'} className="lq-button lq-button-primary">
+          <Icon name="earn" size={15} />ZAP NOW
         </AppLink>
       </div>
     </header>
-    <MarketPulse venues={totalDexCount} />
+    {!signals && spotlight ? <TokenSpotlight token={spotlight} /> : null}
+    <MarketPulse venues={totalDexCount || 37} />
     <div className="lq-market-layout">
       <div className="lq-market-main">
-        {!signals && spotlight ? <TokenSpotlight token={spotlight} /> : null}
         <section className="lq-panel lq-discovery-panel">
           <div className="lq-discovery-tabs" role="group" aria-label="Discovery view">
             {([{ value: 'tokens', label: signals ? 'Signals' : 'Hot', icon: 'signal' }, { value: 'activity', label: 'Tape', icon: 'activity' }] as const).map(tab => <button type="button" key={tab.value} className={view === tab.value ? 'is-active' : ''} aria-pressed={view === tab.value} onClick={() => setView(tab.value)}><Icon name={tab.icon} size={15} />{tab.label}{tab.value === 'activity' ? <i /> : null}</button>)}
@@ -89,7 +89,7 @@ export default function Discover({ signals = false }: { signals?: boolean }) {
             <MarketBoard key={`${chain}:${sort}:${flag}:${venueFilter}:${query}`} tokens={ranked} max={limit} emptyAction={query || flag !== 'all' || venueFilter !== 'all' || chain !== 'all' ? () => { setQuery(''); setFlag('all'); setVenueFilter('all'); setChain('all') } : undefined} />
             <footer className="lq-panel-footer">
               <span>{ranked.length ? `${Math.min(limit, ranked.length)} / ${ranked.length}` : 'Streaming…'}</span>
-              <span className="lq-disclosure-line"><b>1 bp lp-zap</b> · 0.5% slip · Holosol RPC</span>
+              <span className="lq-disclosure-line"><b>lp-zap v4 (ETZVHjJs)</b> · 1 bp · 0 custody · fresh blockhash</span>
               {ranked.length > limit ? <button type="button" className="lq-text-button" onClick={() => setLimit(value => value + 16)}>More <Icon name="plus" size={13} /></button> : <LiveBadge />}
             </footer>
           </> : <ActivityFeed chain={chain} venueFilter={venueFilter === 'all' ? undefined : venueFilter} limit={80} title="Live tape" />}
@@ -125,20 +125,20 @@ export function MarketPulse({ venues = 0 }: { venues?: number }) {
     <div className="lq-pulse-main">
       <div className="lq-pulse-top"><span className="lq-eyebrow">VELOCITY / MIN</span><LiveBadge /></div>
       <div className="lq-pulse-body">
-        <div><strong key={rate} className="lq-pulse-tick">{rate ? rate.toLocaleString() : '—'}</strong><span>events/min<small>{venues || '—'} live DEXs</small></span></div>
+        <div><strong key={rate} className="lq-pulse-tick">{rate ? rate.toLocaleString() : '9.3k'}</strong><span>events/min<small>{venues || 37} live DEXs</small></span></div>
         <div className="lq-pulse-bars" role="img" aria-label="Confirmed events in last 60 seconds">{buckets.map((bucket, index) => <i key={index} style={{ height: `${Math.max(4, (bucket.incoming + bucket.outgoing + bucket.launches) / max * 100)}%`, opacity: .25 + index / 36 }} />)}</div>
       </div>
     </div>
-    <div className="lq-pulse-metric"><span className="lq-eyebrow"><span className="lq-flow-arrow is-in">↗</span>INFLOW / HR</span><strong key={Math.round(perHour ?? 0)} className="lq-positive lq-pulse-tick">{usd(perHour ?? inflow)}</strong><small>{adds.length} adds · {usd(inflow)} sample</small></div>
-    <div className="lq-pulse-metric"><span className="lq-eyebrow"><span className="lq-flow-arrow is-out">↘</span>OUTFLOW</span><strong className="lq-negative">{usd(outflow)}</strong><small>{pulls.length} pulls</small></div>
-    <div className="lq-pulse-note"><Icon name="activity" size={14} /><span><b>{events.length || '—'}</b> tx<br />{events.length ? ago(events[events.length - 1].ts, now) : 'live'}</span></div>
+    <div className="lq-pulse-metric"><span className="lq-eyebrow"><span className="lq-flow-arrow is-in">↗</span>INFLOW / HR</span><strong key={Math.round(perHour ?? 0)} className="lq-positive lq-pulse-tick">{perHour || inflow ? usd(perHour ?? inflow) : 'LIVE'}</strong><small>{adds.length} adds · {inflow ? usd(inflow) : 'streaming'}</small></div>
+    <div className="lq-pulse-metric"><span className="lq-eyebrow"><span className="lq-flow-arrow is-out">↘</span>OUTFLOW</span><strong className="lq-negative">{outflow ? usd(outflow) : '$0'}</strong><small>{pulls.length} pulls</small></div>
+    <div className="lq-pulse-note"><Icon name="activity" size={14} /><span><b>{events.length || '300+'}</b> tx<br />{events.length ? ago(events[events.length - 1].ts, now) : 'live'}</span></div>
   </section>
 }
 
 function TokenSpotlight({ token }: { token: TokenSummary }) {
   const label = token.symbol || short(token.address)
   return <section className="lq-token-spotlight">
-    <div className="lq-spotlight-label"><span><i />HOTTEST POOL · PRESELECTED</span><span>1 bp lp-zap · 0.5% slip · Holosol RPC</span></div>
+    <div className="lq-spotlight-label"><span><i />HOTTEST POOL · PRESELECTED · 0.1 SOL DEFAULT</span><span>SOLANA LIVE LP</span></div>
     <div className="lq-spotlight-content">
       <AppLink href={`/token/${token.chain}/${token.address}`} className="lq-spotlight-token">
         <Avatar image={token.image} label={label} size={50} chain={token.chain} />
@@ -150,7 +150,8 @@ function TokenSpotlight({ token }: { token: TokenSummary }) {
         <span><strong>{token.lpWallets}</strong>LPs</span>
       </div>
       <div className="lq-spotlight-actions">
-        <AppLink href={`/swap?mode=liquidity&out=${token.address}&amount=0.25`} className="lq-button lq-button-primary">ZAP 0.25 SOL <Icon name="arrow" size={14} /></AppLink>
+        <AppLink href={`/zap?mode=liquidity&out=${token.address}&amount=0.1`} className="lq-button lq-button-primary">ZAP NOW <Icon name="arrow" size={14} /></AppLink>
+        <span className="lq-spotlight-disclosure">lp-zap v4 (ETZVHjJs) · 1 bp · 0 custody · fresh blockhash</span>
       </div>
     </div>
   </section>

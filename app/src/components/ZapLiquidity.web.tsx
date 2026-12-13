@@ -32,7 +32,7 @@ const venueName = (id: string) => formatVenue(id)
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'The operation could not finish. Please try again.'
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const account = (address: string) => `https://solscan.io/account/${address}`
-const money = (x: number | null | undefined) => x === null || x === undefined ? '—' : usd(x).replace('K', 'k')
+const money = (x: number | null | undefined) => x === null || x === undefined ? '-' : usd(x).replace('K', 'k')
 const active = (p: LiquidityPosition) => p.removalMode === 'percentage' || (!!p.liquidity && /^[0-9]+$/.test(p.liquidity) && BigInt(p.liquidity) > 0n) || (p.amounts ?? []).some(a => (a.raw && BigInt(a.raw) > 0n) || (a.amount && BigInt(a.amount) > 0n))
 function readProgress(): ZapProgress | null { try { return parseZapProgress(localStorage.getItem(ZAP_KEY)) } catch { return null } }
 
@@ -63,7 +63,7 @@ export default function ZapLiquidity(props: Props) {
 function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, initialAmount, onConnect, onOpenPool }: Props & { onOpenPool: () => void }) {
   const mint = t.address
   const [direction, setDirection] = useState<ZapDirection>(exitRequest ? 'out' : 'in')
-  const [amount, setAmount] = useState(() => initialAmount || (exitRequest ? '' : '0.25'))
+  const [amount, setAmount] = useState(() => initialAmount || (exitRequest ? '' : '0.1'))
   const [preference, setPreference] = useState<ZapPreference>('auto')
   const [forcedPool, setForcedPool] = useState<string | null>(initialPool ?? null)
   const [showPools, setShowPools] = useState(false)
@@ -275,7 +275,7 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
   const details = (addQuote?.details ?? {}) as Record<string, string | number | boolean | null | undefined>
   const primary = ((): { label: string; onPress?: () => void; busy?: boolean } => {
     if (progress) return { label: progress.pending ? 'CHECK & CONTINUE' : `CONTINUE ${progress.step + 1}/${progress.titles.length}`, busy, onPress: owner === progress.owner ? () => void act(() => execute(progress)) : undefined }
-    if (!owner) return { label: 'CONNECT', busy, onPress: onConnect ?? (signer ? () => void act(signer.connect) : undefined) }
+    if (!owner) return { label: 'ZAP 1-TX · 1 BP', busy, onPress: onConnect ?? (signer ? () => void act(signer.connect) : undefined) }
     if (busy) return { label: phase ? 'SIGNING…' : 'WORKING…', busy: true }
     if (routerOk === false) return { label: 'ROUTER OFFLINE' }
     if (direction === 'out') {
@@ -290,7 +290,7 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
     if (planError?.key === key) return { label: 'RETRY QUOTE' }
     if (!plan) return { label: 'FINDING BEST POOL…', busy: true }
     if (version === null) return { label: 'UNSUPPORTED WALLET' }
-    return { label: `ZAP ${amount} SOL`, onPress: () => void act(start) }
+    return { label: amount === '0.1' ? 'ZAP 1-TX · 1 BP' : `ZAP ${amount} SOL · 1 BP`, onPress: () => void act(start) }
   })()
   const primaryDisabled = progress ? owner !== progress.owner : !owner ? !onConnect && !signer : busy || routerOk === false || (direction === 'out'
     ? !position || planError?.key === key || !plan || (composed && !composerAck)
@@ -321,7 +321,7 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
         </View>
         <View style={st.row}>
           <View style={st.tokenButton}><View style={[st.dot, { backgroundColor: C.violet }]} /><Txt v="num" style={{ fontSize: T.sm }}>SOL</Txt></View>
-          <TextInput accessibilityLabel="SOL amount to deposit" value={amount} onChangeText={value => { setAmount(value); setError('') }} editable={!locked} keyboardType="decimal-pad" placeholder="0.25" placeholderTextColor={C.faint} style={st.amount} />
+          <TextInput accessibilityLabel="SOL amount to deposit" value={amount} onChangeText={value => { setAmount(value); setError('') }} editable={!locked} keyboardType="decimal-pad" placeholder="0.1" placeholderTextColor={C.faint} style={st.amount} />
         </View>
         <View style={st.wrap}>
           {['0.1', '0.25', '0.5', '1'].map(preset => (
@@ -340,7 +340,7 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
         : walletPositions.map(p => <Press key={`${p.venue}:${p.position}`} disabled={locked} onPress={() => { setSelected(p.position); setError('') }} accessibilityRole="button" accessibilityState={{ selected: position?.position === p.position }} style={({ hovered, pressed }) => [st.positionRow, position?.position === p.position && { borderColor: C.accent + '88', backgroundColor: C.accentDim }, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
           <View style={{ flex: 1, gap: 4, minWidth: 0 }}>
             <View style={st.poolRow}><Txt v="num" style={{ fontSize: T.sm }}>{venueName(p.venue)}</Txt><Txt v="monoSmall" selectable>pool {shortMint(p.pool)} · {shortMint(p.position)}</Txt></View>
-            <Txt v="monoSmall" color={C.text}>{p.amounts?.length ? p.amounts.map(a => `${compactAmount(a.raw ?? a.amount ?? '0', a.decimals)} ${a.mint === SOL_MINT ? 'SOL' : a.mint === mint ? symbol : shortMint(a.mint)}`).join(' + ') : p.removalMode === 'percentage' ? 'bin position · withdrawn in full' : `${p.liquidity ?? '—'} liquidity units · withdrawn in full`}</Txt>
+            <Txt v="monoSmall" color={C.text}>{p.amounts?.length ? p.amounts.map(a => `${compactAmount(a.raw ?? a.amount ?? '0', a.decimals)} ${a.mint === SOL_MINT ? 'SOL' : a.mint === mint ? symbol : shortMint(a.mint)}`).join(' + ') : p.removalMode === 'percentage' ? 'bin position · withdrawn in full' : `${p.liquidity ?? '-'} liquidity units · withdrawn in full`}</Txt>
             <PoolYield venue={p.venue} pool={p.pool} />
           </View>
           <Txt v="mono" color={position?.position === p.position ? C.accent : C.faint}>{position?.position === p.position ? '●' : '○'}</Txt>
@@ -377,16 +377,16 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
           <Txt v="small">Simple mode deposits into an existing SOL pool. Open the first one in Advanced: Meteora DAMM v2 is preselected; you set the starting price.</Txt>
           <Button kind="ghost" label="Open a pool (Advanced)" disabled={locked} onPress={onOpenPool} />
         </> : <>
-          <View style={st.poolRow}><Txt v="num" style={{ fontSize: T.sm }}>{symbol} / SOL LP</Txt><Txt v="monoSmall">{pools.filter(p => p.funded).length} funded pool{pools.filter(p => p.funded).length === 1 ? '' : 's'} on FTL</Txt></View>
-          <Txt v="num" style={[st.estimate, { color: C.faint }]}>{planning ? '…' : '0.00'}</Txt>
-          <Txt v="small">{!owner ? 'Connect a wallet to price this deposit.' : !amountRaw ? 'Enter your SOL amount. Pool selection, token splits, and the deposit route are automatic.' : planError?.key === key ? planError.message : 'Finding the best pool…'}</Txt>
+          <View style={st.poolRow}><Txt v="num" style={{ fontSize: T.sm }}>{symbol} / SOL LP</Txt><Txt v="monoSmall">{pools.filter(p => p.funded).length} funded pool{pools.filter(p => p.funded).length === 1 ? '' : 's'} · auto-routed</Txt></View>
+          <Txt v="num" style={[st.estimate, { color: owner ? C.faint : C.accent }]}>{planning ? '…' : `${amount || '0.1'} SOL -> LP`}</Txt>
+          <Txt v="small">{!owner ? 'Best pool + 50/50 split auto-selected on tap.' : !amountRaw ? 'Enter SOL amount.' : planError?.key === key ? planError.message : 'Pricing best pool…'}</Txt>
         </>}
         {showPools && plan ? <View style={st.alternatives}>
           <Seg value={preference} options={PREFERENCE_OPTIONS} onChange={value => { if (!locked) { setPreference(value); setForcedPool(null) } }} />
           {[{ venue: plan.pool.venue, pool: plan.pool.pool, kind: plan.pool.kind, stats: plan.pool.stats }, ...plan.alternatives].map(item => <Press key={item.pool} disabled={locked} onPress={() => { setForcedPool(item.pool === plan.pool.pool ? null : item.pool); setShowPools(false) }} accessibilityRole="button" style={({ hovered, pressed }) => [st.positionRow, item.pool === plan.pool.pool && { borderColor: C.accent + '88' }, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
             <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
               {poolBadge(item.venue, item.kind)}
-              <Txt v="monoSmall">{shortMint(item.pool)} · TVL {money(item.stats?.tvlUsd)} · fee {item.stats?.feeRateBps !== null && item.stats?.feeRateBps !== undefined ? `${(item.stats.feeRateBps / 100).toFixed(2)}%` : '—'}</Txt>
+              <Txt v="monoSmall">{shortMint(item.pool)} · TVL {money(item.stats?.tvlUsd)} · fee {item.stats?.feeRateBps !== null && item.stats?.feeRateBps !== undefined ? `${(item.stats.feeRateBps / 100).toFixed(2)}%` : '-'}</Txt>
             </View>
             <Txt v="mono" color={item.pool === plan.pool.pool ? C.accent : C.faint}>{item.pool === plan.pool.pool ? '●' : '○'}</Txt>
           </Press>)}
@@ -431,7 +431,7 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
 
     {planError?.key === key && key && !locked ? <Button label="Retry quote" kind="ghost" onPress={() => void fetchPlan(key)} /> : null}
     <Button label={primary.label} busy={primary.busy} disabled={primaryDisabled} onPress={() => primary.onPress?.()} style={st.primary} />
-    <Txt v="monoSmall" style={{ textAlign: 'center' }}>{plan?.composerFeeBps ?? 1} bp lp-zap · {plan ? `${plan.slippageBps / 100}%` : '0.5%'} slip · Holosol RPC</Txt>
+    <Txt v="monoSmall" style={{ textAlign: 'center' }}>lp-zap v4 (ETZVHjJs) · {plan?.composerFeeBps ?? 1} bp · 0 custody · fresh blockhash</Txt>
 
     {result ? <View style={[st.details, { borderColor: C.accent + '66' }]}>
       <Txt v="h2" color={C.accent}>{result.direction === 'in' ? `Deposited into ${venueName(result.venue)}` : `Withdrawn to SOL from ${venueName(result.venue)}`}</Txt>

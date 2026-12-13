@@ -13,7 +13,7 @@ const QUOTES: Record<string, string> = {
 export const quoteSymbol = (mint: string | null | undefined) => (mint ? QUOTES[mint] : undefined)
 
 export function short(a: string | null | undefined, n = 4): string {
-  if (!a) return '—'
+  if (!a) return '-'
   return a.length > n * 2 + 3 ? `${a.slice(0, a.startsWith('0x') ? n + 2 : n)}…${a.slice(-n)}` : a
 }
 
@@ -28,7 +28,7 @@ export function ago(ts: number, now = Date.now()): string {
 }
 
 export function num(x: number | null | undefined, digits = 3): string {
-  if (x === null || x === undefined || !isFinite(x)) return '—'
+  if (x === null || x === undefined || !isFinite(x)) return '-'
   const a = Math.abs(x)
   if (a === 0) return '0'
   if (a >= 1e9) return (x / 1e9).toFixed(2) + 'B'
@@ -197,7 +197,7 @@ export function usdOf(e: FlowEvent, prices?: Record<string, number>): number | n
 }
 
 export function usd(x: number | null | undefined): string {
-  if (x === null || x === undefined || !isFinite(x)) return '—'
+  if (x === null || x === undefined || !isFinite(x)) return '-'
   const a = Math.abs(x)
   if (a >= 1e6) return '$' + (x / 1e6).toFixed(2) + 'M'
   if (a >= 1e4) return '$' + (x / 1e3).toFixed(1) + 'K'

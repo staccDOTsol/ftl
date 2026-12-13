@@ -81,7 +81,7 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
 
   const [inputChoice, setInput] = useState<Token>(() => tokenOf(initial.inputMint))
   const [outputChoice, setOutput] = useState<Token | null>(() => initial.outputMint ? tokenOf(initial.outputMint) : null)
-  const [amount, setAmount] = useState(() => initial.amount || (initial.inputMint === SOL_MINT && initial.outputMint ? '0.25' : ''))
+  const [amount, setAmount] = useState(() => initial.amount || (initial.inputMint === SOL_MINT && initial.outputMint ? '0.1' : ''))
   const [slippageBps, setSlippageBps] = useState(50)
   const [customBps, setCustomBps] = useState('')
   const [settings, setSettings] = useState(false)
