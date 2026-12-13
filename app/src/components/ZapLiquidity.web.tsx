@@ -16,7 +16,17 @@ import { hasPending, PENDING_KEY } from '@/lib/solana-pending'
 import { inspectTransaction, type TransactionVersion } from '@/lib/solana-wire'
 import { assertLiquidityTransactionIntent, liquidityPositions, simulateLiquidity, type LiquidityOperation, type LiquidityPosition, type LiquidityQuote } from '@/lib/solana-liquidity'
 import { compactAmount, estimateLine, KIND_LABEL, parseZapProgress, POOL_SCOPED_VENUES, PREFERENCE_OPTIONS, routingVenue, stepLabel, ZAP_KEY, zapBuild, zapPlan, type ZapBuild, type ZapDirection, type ZapDone, type ZapPlan, type ZapPreference, type ZapProgress } from '@/lib/solana-zap'
-import { buildFlexText, decodeBase64V0, emitPulseBeacon, getInjectedSolanaProvider, HX402_DECODE_URL, phantomBrowseUrl, providerPubkey } from '@/lib/pulse-beacon'
+import {
+  buildFlexText,
+  clearRememberedSolanaWallet,
+  discoverSolanaWallets,
+  emitPulseBeacon,
+  getRememberedSolanaWallet,
+  HX402_DECODE_URL,
+  setRememberedSolanaWallet,
+  type DiscoveredSolanaWallet,
+} from '@/lib/pulse-beacon'
+import MultiWalletModal from './MultiWalletModal.web'
 import { useTokenMeta } from '@/lib/token-meta'
 import { usd, short, venue as formatVenue } from '@/lib/format'
 import type { SolanaSigner } from './SolanaWallet.web'
@@ -81,8 +91,11 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
   const [busy, setBusy] = useState(false)
   const [phase, setPhase] = useState('')
   const [error, setError] = useState('')
-  const [quickReceipt, setQuickReceipt] = useState<{ sig: string; payer: string; cu: number | null; slot: number | null } | null>(null)
+  const [quickReceipt, setQuickReceipt] = useState<{ sig: string; payer: string; walletName: string; cu: number | null; slot: number | null } | null>(null)
   const [flexCopied, setFlexCopied] = useState(false)
+  const [walletModalOpen, setWalletModalOpen] = useState(false)
+  const [discoveredWallets, setDiscoveredWallets] = useState<DiscoveredSolanaWallet[]>([])
+  const [activeMultiWallet, setActiveMultiWallet] = useState<{ wallet: DiscoveredSolanaWallet; pubkey: string } | null>(null)
   const [result, setResult] = useState<{ direction: ZapDirection; venue: string; pool: string; position?: string; signatures: string[]; done: ZapDone[] } | null>(null)
   const [routerOk, setRouterOk] = useState<boolean | null>(null)
   const [ackedProgram, setAckedProgram] = useState<string | null>(null)
@@ -276,19 +289,12 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
   const estimate = plan ? estimateLine(plan, symbol) : null
   const addQuote = plan?.steps.find(step => step.kind === 'add')?.quote as LiquidityQuote | undefined
   const details = (addQuote?.details ?? {}) as Record<string, string | number | boolean | null | undefined>
-  async function oneTapBrowserWalletZap() {
-    emitPulseBeacon({ kind: 'ui_cta' })
-    const provider = getInjectedSolanaProvider()
-    if (!provider) {
-      if (signer) { await signer.connect(); return }
-      if (onConnect) { onConnect(); return }
-      void Linking.openURL(phantomBrowseUrl(`/zap?mode=liquidity&out=${encodeURIComponent(mint)}&amount=${encodeURIComponent(amount || '0.1')}`))
-      return
-    }
-    setPhase('Connecting browser wallet…')
-    const connRes = await provider.connect()
-    const pubkey = providerPubkey(provider, connRes)
-    if (!pubkey) throw new Error('Wallet did not return a public key.')
+  async function executeWithDiscoveredWallet(chosen: DiscoveredSolanaWallet) {
+    setRememberedSolanaWallet(chosen.name)
+    setPhase(`Connecting ${chosen.name}…`)
+    const pubkey = await chosen.connect()
+    if (!pubkey) throw new Error(`${chosen.name} did not return a public key.`)
+    if (mounted.current) setActiveMultiWallet({ wallet: chosen, pubkey })
     setPhase('Simulating fresh 1-tx lp-zap v4…')
     const intentRes = await fetch('/api/composer/intent', {
       method: 'POST',
@@ -304,26 +310,60 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
       ? (intentJson.plans.find((p: any) => p?.transaction && p?.verdict === 'simulated') ?? intentJson.plans.find((p: any) => p?.transaction))
       : null
     if (!best?.transaction) throw new Error('No signable lp-zap transaction returned.')
-    const v0 = decodeBase64V0(best.transaction)
-    setPhase('Approve in browser wallet…')
-    let sig: string
-    if (typeof provider.signAndSendTransaction === 'function') {
-      const sent = await provider.signAndSendTransaction(v0)
-      sig = typeof sent === 'string' ? sent : sent?.signature
-    } else if (typeof provider.signTransaction === 'function') {
-      const signed = await provider.signTransaction(v0)
-      sig = await sendSignedSwap(signed.serialize(), best.lastValidBlockHeight ?? 0)
-    } else {
-      throw new Error('Browser wallet does not support signAndSendTransaction.')
-    }
-    if (!sig) throw new Error('Wallet did not return a transaction signature.')
+    setPhase(`Approve in ${chosen.name}…`)
+    const sig = await chosen.signAndSendV0(best.transaction, best.lastValidBlockHeight ?? 0)
+    if (!sig) throw new Error(`${chosen.name} did not return a transaction signature.`)
     setQuickReceipt({
       sig,
       payer: pubkey,
+      walletName: chosen.name,
       cu: best.simulation?.unitsConsumed ?? null,
       slot: typeof intentJson?.slot === 'number' ? intentJson.slot : null,
     })
     emitPulseBeacon({ kind: 'onchain_sim', txSig: sig })
+  }
+
+  async function oneTapBrowserWalletZap() {
+    emitPulseBeacon({ kind: 'ui_cta' })
+    const wallets = discoverSolanaWallets()
+    setDiscoveredWallets(wallets)
+    if (activeMultiWallet) {
+      const liveMatch = wallets.find(w => w.name === activeMultiWallet.wallet.name) ?? activeMultiWallet.wallet
+      await executeWithDiscoveredWallet(liveMatch)
+      return
+    }
+    const rememberedName = getRememberedSolanaWallet()
+    if (rememberedName) {
+      const remembered = wallets.find(w => w.name.toLowerCase() === rememberedName.toLowerCase())
+      if (remembered) {
+        await executeWithDiscoveredWallet(remembered)
+        return
+      }
+    }
+    if (wallets.length === 1) {
+      await executeWithDiscoveredWallet(wallets[0])
+      return
+    }
+    // 2+ wallets installed or 0 wallets detected -> open neutral Multi-Wallet Modal
+    setWalletModalOpen(true)
+  }
+
+  function openWalletSwitcher() {
+    setDiscoveredWallets(discoverSolanaWallets())
+    setWalletModalOpen(true)
+  }
+
+  function handleModalSelectWallet(chosen: DiscoveredSolanaWallet) {
+    setWalletModalOpen(false)
+    void act(() => executeWithDiscoveredWallet(chosen))
+  }
+
+  function handleModalDisconnect() {
+    const prev = activeMultiWallet
+    setActiveMultiWallet(null)
+    clearRememberedSolanaWallet()
+    setWalletModalOpen(false)
+    if (prev) void prev.wallet.disconnect().catch(() => {})
   }
 
   async function copyFlex(txSig?: string | null, slot?: number | null) {
@@ -494,15 +534,34 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
     <Button label={primary.label} busy={primary.busy} disabled={primaryDisabled} onPress={() => primary.onPress?.()} style={st.primary} />
     <View style={st.between}>
       <Txt v="monoSmall" style={{ flex: 1 }}>lp-zap v4 (ETZVHjJs) · {plan?.composerFeeBps ?? 1} bp · 0 custody · fresh blockhash</Txt>
-      <Chip label={flexCopied ? 'FLEX COPIED ✓' : 'SHARE FLEX'} active={flexCopied} onPress={() => void copyFlex(quickReceipt?.sig ?? result?.signatures[result.signatures.length - 1], quickReceipt?.slot)} />
+      <View style={st.wrap}>
+        {activeMultiWallet ? (
+          <Chip
+            label={`${activeMultiWallet.wallet.name} · ${shortMint(activeMultiWallet.pubkey)} ▾`}
+            active
+            onPress={openWalletSwitcher}
+          />
+        ) : null}
+        <Chip label={flexCopied ? 'FLEX COPIED ✓' : 'SHARE FLEX'} active={flexCopied} onPress={() => void copyFlex(quickReceipt?.sig ?? result?.signatures[result.signatures.length - 1], quickReceipt?.slot)} />
+      </View>
     </View>
+
+    <MultiWalletModal
+      open={walletModalOpen}
+      wallets={discoveredWallets}
+      activeWalletName={activeMultiWallet?.wallet.name ?? null}
+      activePubkey={activeMultiWallet?.pubkey ?? null}
+      onSelect={handleModalSelectWallet}
+      onDisconnect={activeMultiWallet ? handleModalDisconnect : undefined}
+      onClose={() => setWalletModalOpen(false)}
+    />
 
     {quickReceipt ? <View style={[st.details, { borderColor: C.accent + '66' }]}>
       <View style={st.between}>
         <Txt v="label" color={C.accent}>3-WAY RECEIPT · SIM/TX OK · x402 VERIFIED</Txt>
         <Chip label="HX402 ↗" onPress={() => void Linking.openURL(HX402_DECODE_URL)} />
       </View>
-      <Txt v="monoSmall" color={C.text}>Wallet {shortMint(quickReceipt.payer)}{quickReceipt.cu ? ` · ${quickReceipt.cu.toLocaleString()} CU` : ''}{quickReceipt.slot ? ` · Slot #${quickReceipt.slot.toLocaleString()}` : ''}</Txt>
+      <Txt v="monoSmall" color={C.text}>{quickReceipt.walletName} {shortMint(quickReceipt.payer)}{quickReceipt.cu ? ` · ${quickReceipt.cu.toLocaleString()} CU` : ''}{quickReceipt.slot ? ` · Slot #${quickReceipt.slot.toLocaleString()}` : ''}</Txt>
       <View style={st.wrap}>
         <Chip label={`Solscan ${shortMint(quickReceipt.sig)} ↗`} color={C.accent} active onPress={() => void Linking.openURL(`https://solscan.io/tx/${quickReceipt.sig}`)} />
         <Chip label={flexCopied ? 'FLEX COPIED ✓' : 'SHARE FLEX'} onPress={() => void copyFlex(quickReceipt.sig, quickReceipt.slot)} />

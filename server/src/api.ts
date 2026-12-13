@@ -44,6 +44,7 @@ import {
 import { createX402Router } from './x402/paywall.ts'
 import { buildLlmsTxtX402Section, createX402CatalogHandler } from './x402/catalog.ts'
 import { createDynamicX402Spawner, dispatchDynamicMcpTool, handleDynamicX402NodeHttp, type DynamicSpawnerDeps } from './x402/dynamic-spawner.ts'
+import { INTERCOMPOSE_MCP_TOOLS, executeIntercomposeMcpTool } from './solana/intercompose-recipes.ts'
 
 const handleSolanaRouter = createSolanaRouterHandler({ routerUrl: config.solanaRouterUrl,
   rpcUrl: config.solanaRpc, quoteRpcUrl: config.solanaQuoteRpc, selfRouter: config.solanaSelfRouter, composerProgramId: config.lpZapProgramId, fetch: solanaRpcFetch, quoteFetch: solanaRpcFetch })
@@ -168,6 +169,20 @@ const handleX402Catalog = createX402CatalogHandler({
   getDynamicEntries: () => x402Spawner.getCatalogEntries(),
   lpZapProgramId: config.lpZapProgramId,
   venuesCount: solanaProgramIds.length,
+  extraFreeMcpTools: INTERCOMPOSE_MCP_TOOLS.filter(t => t.name === 'ftl_intercompose_recipes').map(t => ({
+    name: t.name,
+    title: t.title,
+    description: t.description,
+    endpoint: '/api/composer/intercompose',
+    inputSchema: t.inputSchema,
+    execute: async (args) => {
+      const res = await executeIntercomposeMcpTool(t.name, args, {
+        rpcUrl: config.solanaQuoteRpc,
+        fetch: solanaRpcFetch,
+      })
+      return res.body
+    },
+  })),
   executeTool: async ({ endpoint, toolName, args, req }) => {
     const staticSpec = FTL_X402_ENDPOINTS.find(ep => ep.id === endpoint.id || ep.path === endpoint.path)
     const result = staticSpec

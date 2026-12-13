@@ -30,8 +30,23 @@ export type InjectedEntry = { name: string; provider: InjectedWallet }
 
 export function injectedWallets(): InjectedEntry[] {
   if (typeof window === 'undefined') return []
-  const browser = window as unknown as { phantom?: { solana?: InjectedWallet }; solflare?: InjectedWallet; solana?: InjectedWallet }
+  const browser = window as unknown as {
+    backpack?: { solana?: InjectedWallet }
+    xnft?: { solana?: InjectedWallet }
+    braveSolana?: InjectedWallet
+    coinbaseSolana?: InjectedWallet
+    glowSolana?: InjectedWallet
+    okxwallet?: { solana?: InjectedWallet }
+    phantom?: { solana?: InjectedWallet }
+    solflare?: InjectedWallet
+    solana?: InjectedWallet
+  }
   const candidates = [
+    { name: 'Backpack', provider: browser.backpack?.solana ?? browser.xnft?.solana },
+    { name: 'Brave Wallet', provider: browser.braveSolana },
+    { name: 'Coinbase Wallet', provider: browser.coinbaseSolana },
+    { name: 'Glow', provider: browser.glowSolana },
+    { name: 'OKX Wallet', provider: browser.okxwallet?.solana },
     { name: 'Phantom', provider: browser.phantom?.solana },
     { name: 'Solflare', provider: browser.solflare },
     { name: 'Browser wallet', provider: browser.solana },

@@ -11,6 +11,7 @@ import { Address, Badge, CallStatus, FailureNotice, Field, JsonView } from './Co
 import { InstructionForm, InstructionPicker, OptionsForm, ProgramField, instructionChoices } from './ComposerForms.web'
 import { AccountsTab, BatchTab, IdlTab, IntentTab, LandTab, SendTab, type TabProps } from './ComposerTabs.web'
 import { Icon, useToast } from './MarketUI.web'
+import IntercomposePanel from './IntercomposePanel.web'
 import '@/composer.css'
 
 export default function Composer() {
@@ -73,6 +74,8 @@ function Workspace() {
         <button type="button" className="lq-button lq-button-primary" onClick={wallet.connect}><Icon name="wallet" size={15} />CONNECT WALLET</button>
       </>}
     </section>
+
+    <IntercomposePanel />
 
     <div className="lq-composer-tabs" role="tablist" aria-label="Composer tools">
       {TABS.map(tab => <button key={tab.value} type="button" role="tab" id={`composer-tab-${tab.value}`} aria-selected={state.tab === tab.value} aria-controls="composer-panel" className={state.tab === tab.value ? 'is-active' : ''} onClick={() => patch({ tab: tab.value })}>{tab.label}</button>)}

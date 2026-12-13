@@ -471,7 +471,7 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
     {walletModal ? <Dialog title="Connect a wallet" onClose={() => setWalletModal(false)}>
         <View style={{ gap: 14 }}>
           <WalletPicker wallets={wallets} onSelect={chooseWallet} />
-          {!wallets.standard.length && !wallets.injected.length ? <Txt v="small">No browser wallet detected. Install Phantom or Solflare, or use the embedded wallet.</Txt> : null}
+          {!wallets.standard.length && !wallets.injected.length ? <Txt v="small">No browser wallet detected. Install Backpack, Solflare, Phantom, or Jupiter, or use the embedded wallet.</Txt> : null}
           <Txt v="small">Your trading wallet is separate from your profile key.</Txt>
         </View>
     </Dialog> : null}

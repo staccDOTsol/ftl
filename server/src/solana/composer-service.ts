@@ -32,6 +32,12 @@ import {
 import { FEE_BPS, FEE_RECIPIENT, LP_ZAP_DECLARED_PROGRAM_ID, composeInstructions } from './compose.ts'
 import { ONE_BYTE_TAG_PROGRAMS, programIds, specs, venueOf } from './programs.ts'
 import { validPublicKey } from './router.ts'
+import {
+  buildIntercomposeRecipeTx,
+  getIntercomposeCatalog,
+  getPrelearnedLearnResponse,
+  resolvePrelearnedIdl,
+} from './intercompose-recipes.ts'
 import type { TokenSummary } from '../../../shared/types.ts'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -349,6 +355,8 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     if (programId === composerProgramId) return BUILTIN_LP_ZAP_IDL
     const shipped = loadShippedIdl(programId)
     if (shipped) return shipped
+    const prelearned = resolvePrelearnedIdl(programId)
+    if (prelearned) return prelearned
     const cached = onchainIdlCache.get(programId)
     const ttlMs = cached?.idl ? 6 * 60 * 60_000 : 10 * 60_000
     if (cached && Date.now() - cached.at < ttlMs) return cached.idl
@@ -895,6 +903,33 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         return true
       }
 
+      if (req.method === 'GET' && parts[0] === 'intercompose' && !parts[1]) {
+        const catalog = getIntercomposeCatalog({
+          category: url.searchParams.get('category') ?? undefined,
+          programId: url.searchParams.get('programId') ?? undefined,
+          recipeId: url.searchParams.get('recipeId') ?? undefined,
+        })
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'public, max-age=30, stale-while-revalidate=60',
+          'access-control-allow-origin': '*',
+        }).end(JSON.stringify(catalog))
+        return true
+      }
+
+      if (req.method === 'POST' && parts[0] === 'intercompose' && !parts[1]) {
+        let body: any = {}
+        if (rawBody) {
+          try { body = JSON.parse(rawBody) } catch { reply(res, 400, { error: 'Invalid JSON body' }); return true }
+        }
+        const built = await buildIntercomposeRecipeTx(body, {
+          rpcUrl: options.rpcUrl,
+          fetch: fetcher,
+        })
+        reply(res, built.status, built.body)
+        return true
+      }
+
       // Greedy on-chain learner: supports BOTH GET and POST /learn/:program (plus /research/:program)
       if ((req.method === 'GET' || req.method === 'POST') && (parts[0] === 'learn' || parts[0] === 'research') && parts[1]) {
         const programId = decodeURIComponent(parts[1])
@@ -904,7 +939,9 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
           try { const j = JSON.parse(rawBody); if (Number.isFinite(Number(j?.limit))) bodyLimit = Number(j.limit) } catch {}
         }
         const limit = bodyLimit ?? Number(url.searchParams.get('limit') ?? url.searchParams.get('signatures') ?? 10)
-        reply(res, 200, await greedyLearnProgram(programId, Number.isFinite(limit) ? limit : 10))
+        const learned = await greedyLearnProgram(programId, Number.isFinite(limit) ? limit : 10)
+        const prelearned = getPrelearnedLearnResponse(programId)
+        reply(res, 200, prelearned ? { ...prelearned, ...learned, prelearned } : learned)
         return true
       }
 

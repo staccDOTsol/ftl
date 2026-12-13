@@ -205,6 +205,15 @@ export interface X402ToolExecutionResult {
   }
 }
 
+export interface FreeMcpToolSpec {
+  name: string
+  title: string
+  description: string
+  endpoint: string
+  inputSchema: Record<string, unknown>
+  execute: (args: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>
+}
+
 export interface X402CatalogOptions {
   origin?: string
   mirrorOrigin?: string
@@ -214,6 +223,7 @@ export interface X402CatalogOptions {
   endpoints?: readonly X402CatalogEndpoint[]
   dynamicEntries?: readonly DynamicX402Entry[]
   getDynamicEntries?: () => readonly DynamicX402Entry[]
+  extraFreeMcpTools?: readonly FreeMcpToolSpec[]
   facilitators?: readonly X402FacilitatorInfo[]
   executeTool?: (input: X402ToolExecutionInput) => Promise<X402ToolExecutionResult | null>
 }
@@ -1454,7 +1464,7 @@ export function buildOpenApiSpec(options?: X402CatalogOptions) {
 
 export function buildMcpTools(options?: X402CatalogOptions) {
   const cfg = resolveOptions(options)
-  return cfg.endpoints.map(ep => {
+  const paidTools = cfg.endpoints.map(ep => {
     const priceUsd = formatMicroUsdcToUsd(ep.priceUsdcMicro)
     const toolName = mcpToolNameForEndpoint(ep)
     const isReadOnly =
@@ -1482,6 +1492,23 @@ export function buildMcpTools(options?: X402CatalogOptions) {
       },
     }
   })
+  const freeTools = (options?.extraFreeMcpTools ?? []).map(t => ({
+    name: t.name,
+    title: t.title,
+    description: t.description,
+    endpoint: t.endpoint.startsWith('http') ? t.endpoint : `${cfg.origin}${t.endpoint}`,
+    method: 'GET' as const,
+    priceUsdcMicro: 0,
+    priceUsd: '0.00',
+    inputSchema: t.inputSchema,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  }))
+  return [...paidTools, ...freeTools]
 }
 
 export function buildMcpManifest(options?: X402CatalogOptions) {
@@ -2033,6 +2060,46 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
             { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: tool name is required' } },
             { ...headers, 'cache-control': 'no-store' },
           )
+          return true
+        }
+
+        const freeTool = (options?.extraFreeMcpTools ?? []).find(t => t.name === requestedName)
+        if (freeTool) {
+          const rawArgs = rpcParams.arguments
+          const args = isPlainObject(rawArgs) ? rawArgs : {}
+          try {
+            const payload = await freeTool.execute(args)
+            sendJson(
+              res,
+              200,
+              {
+                jsonrpc: '2.0',
+                id,
+                result: {
+                  isError: false,
+                  content: [{ type: 'text', text: JSON.stringify(payload) }],
+                  structuredContent: payload,
+                },
+              },
+              { ...headers, 'cache-control': 'no-store' },
+            )
+          } catch (err) {
+            const errPayload = { ok: false, error: err instanceof Error ? err.message : 'Tool execution failed' }
+            sendJson(
+              res,
+              200,
+              {
+                jsonrpc: '2.0',
+                id,
+                result: {
+                  isError: true,
+                  content: [{ type: 'text', text: JSON.stringify(errPayload) }],
+                  structuredContent: errPayload,
+                },
+              },
+              { ...headers, 'cache-control': 'no-store' },
+            )
+          }
           return true
         }
 
