@@ -15,6 +15,7 @@ import {
   buildCompliantSummary,
   createDynamicX402Spawner,
   DEFAULT_IDLE_PRUNE_MS,
+  DEFAULT_RECENT_HIT_WINDOW_MS,
   dispatchDynamicMcpTool,
   getDynamicX402CatalogEntries,
   handleDynamicX402Route,
@@ -881,18 +882,23 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     assert.ok(Buffer.byteLength(challengeRes.headers['PAYMENT-REQUIRED'], 'utf8') <= PAYMENT_REQUIRED_HEADER_MAX_BYTES)
   })
 
-  it('12. prunes ONLY unused 0-hit endpoints past idlePruneMs while protecting paid and recently-hit endpoints', async () => {
+  it('12. enforces generous 14d/30d survival defaults and soft-dormancy ONLY past idlePruneMs while protecting paid and recently-hit endpoints', async () => {
+    assert.equal(DEFAULT_IDLE_PRUNE_MS, 14 * 24 * 60 * 60 * 1000)
+    assert.equal(DEFAULT_RECENT_HIT_WINDOW_MS, 30 * 24 * 60 * 60 * 1000)
+
     let fakeNow = 1_765_000_000_000
     const persistPath = makeTmpPersistPath('usage-prune')
     const spawner = createDynamicX402Spawner({
       persistPath,
       now: () => fakeNow,
-      idlePruneMs: DEFAULT_IDLE_PRUNE_MS, // 6h
-      recentHitWindowMs: 24 * 60 * 60_000, // 24h
       rpcFetch: makeMockRpcFetch(),
       disableDiscoveryPing: true,
       autoLoad: false,
     })
+
+    // Default survival windows are 14d and 30d
+    assert.equal(spawner.getUsageStats().idlePruneMs, 1_209_600_000)
+    assert.equal(spawner.getUsageStats().recentHitWindowMs, 2_592_000_000)
 
     // Seed 3 endpoints at T=0: paid-action, recent-hit-action, stale-unused
     spawner.recordComposerDiscovery(
@@ -910,7 +916,7 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     )
     assert.equal(spawner.listRecords().length, 3)
 
-    // Paid x402 POST on paid-action -> settled=1, revenueUsdcMicro>0, lastHitAt set
+    // Paid x402 POST on paid-action -> settled=1, revenueUsdcMicro>0, sticky=true
     const paywall = createX402Paywall({
       publicOrigin: 'https://ftl.holosol.xyz',
       fetch: makeMockFacilitatorFetch(),
@@ -931,13 +937,14 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     )
     assert.ok(paidCall && paidCall.status === 200)
     assert.equal(spawner.getRecord('jupiter-v6', 'paid-action')?.settled, 1)
+    assert.equal(spawner.getRecord('jupiter-v6', 'paid-action')?.sticky, true)
     assert.ok((spawner.getRecord('jupiter-v6', 'paid-action')?.revenueUsdcMicro ?? 0) >= 500)
 
     // External non-paid hit on recent-hit-action
     spawner.recordEndpointHit('jupiter-v6', 'recent-hit-action', { settled: false, atMs: fakeNow })
 
-    // At T=5h (< 6h idlePruneMs): add a fresh 0-hit endpoint; nothing should be pruned yet!
-    fakeNow += 5 * 60 * 60_000
+    // At T=10 days (< 14d idlePruneMs): add a fresh 0-hit endpoint; NOTHING is pruned even after 10 days!
+    fakeNow += 10 * 24 * 60 * 60_000
     spawner.recordComposerDiscovery(
       {
         address: MARINADE_PROGRAM,
@@ -951,30 +958,34 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     )
     assert.equal(spawner.listRecords().length, 4)
     assert.equal(spawner.getUsageStats().prunedUnusedCount, 0)
+    assert.equal(spawner.getUsageStats().dormantCount, 0)
 
-    // At T=6h30m: stale-unused is 6.5h idle 0-hit -> pruned! fresh-unused is only 1.5h old -> kept!
-    // paid-action & recent-hit-action are strictly protected -> kept!
-    fakeNow += 90 * 60_000
+    // At T=15 days: stale-unused crossed 14d -> transitions to soft-dormant (NOT hard-deleted!);
+    // fresh-unused (5d old) stays active; paid-action & recent-hit-action stay protected!
+    fakeNow += 5 * 24 * 60 * 60_000
     const prune1 = spawner.pruneUnusedEndpoints({ persist: true })
     assert.equal(prune1.prunedCount, 1)
+    assert.equal(prune1.dormantCount, 1)
     assert.deepEqual(prune1.prunedKeys, ['jupiter-v6/stale-unused'])
     assert.equal(prune1.prunedUnusedCount, 1)
     assert.ok(prune1.lastPrunedAt)
     assert.equal(spawner.getRecord('jupiter-v6', 'stale-unused'), undefined)
+    assert.ok(spawner.getDormantRecord('jupiter-v6', 'stale-unused'), 'must be soft-dormant, not hard-deleted')
     assert.ok(spawner.getRecord('marinade', 'fresh-unused'))
     assert.ok(spawner.getRecord('jupiter-v6', 'paid-action'))
     assert.ok(spawner.getRecord('jupiter-v6', 'recent-hit-action'))
 
-    // At T=48h: fresh-unused is now > 6h idle 0-hit -> pruned; paid-action & recent-hit-action (callsServed>0) NEVER pruned!
-    fakeNow += 42 * 60 * 60_000
+    // At T=45 days: fresh-unused crosses 14d -> soft-dormant; paid-action & recent-hit-action NEVER pruned!
+    fakeNow += 30 * 24 * 60 * 60_000
     const prune2 = spawner.pruneUnusedEndpoints({ persist: true })
     assert.equal(prune2.prunedCount, 1)
+    assert.equal(prune2.dormantCount, 2)
     assert.deepEqual(prune2.prunedKeys, ['marinade/fresh-unused'])
     assert.equal(prune2.prunedUnusedCount, 2)
     assert.ok(spawner.getRecord('jupiter-v6', 'paid-action'), 'paid endpoint must never be pruned')
     assert.ok(spawner.getRecord('jupiter-v6', 'recent-hit-action'), 'hit endpoint must never be pruned')
 
-    // Verify prunedUnusedCount & lastPrunedAt survive atomic reload
+    // Verify dormantEndpoints, prunedUnusedCount & lastPrunedAt survive atomic reload
     const reloaded = createDynamicX402Spawner({
       persistPath,
       now: () => fakeNow,
@@ -982,8 +993,10 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
       autoLoad: true,
     })
     assert.equal(reloaded.getUsageStats().prunedUnusedCount, 2)
+    assert.equal(reloaded.getUsageStats().dormantCount, 2)
     assert.equal(reloaded.getUsageStats().lastPrunedAt, prune2.lastPrunedAt)
     assert.ok(reloaded.getRecord('jupiter-v6', 'paid-action'))
+    assert.ok(reloaded.getDormantRecord('jupiter-v6', 'stale-unused'))
   })
 
   it('13. promotes legacy persisted candidateQueue entries immediately on boot and strips dead fomox402 entries', () => {
@@ -1047,5 +1060,149 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     const rewritten = fs.readFileSync(persistPath, 'utf8')
     assert.ok(!rewritten.includes('fomox402'))
     assert.ok(!rewritten.includes('candidateQueue'))
+  })
+
+  it('14. protects endpoints made sticky by 402/GET/MCP probes OR active 37-DEX firehose programs from auto-dormancy', async () => {
+    let fakeNow = 1_765_000_000_000
+    const activeFirehoseSet = new Set<string>([ORCA_PROGRAM])
+    const spawner = createDynamicX402Spawner({
+      persistPath: makeTmpPersistPath('sticky-firehose'),
+      now: () => fakeNow,
+      isProgramActiveOnFirehose: (pid) => activeFirehoseSet.has(pid),
+      disableDiscoveryPing: true,
+      autoLoad: false,
+    })
+
+    spawner.recordComposerDiscovery(
+      {
+        address: MARINADE_PROGRAM,
+        recognizedAs: 'marinade',
+        hasPublishedIdl: true,
+        instructions: [
+          { name: 'probed_402', nameSource: 'idl', discriminator: [41, 1, 1, 1, 1, 1, 1, 1], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 0 },
+          { name: 'probed_mcp', nameSource: 'idl', discriminator: [42, 2, 2, 2, 2, 2, 2, 2], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 0 },
+          { name: 'never_touched', nameSource: 'idl', discriminator: [43, 3, 3, 3, 3, 3, 3, 3], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 0 },
+        ],
+      },
+      { notifyOrigin: false },
+    )
+    spawner.recordComposerDiscovery(sampleOrcaLearned(), { notifyOrigin: false })
+
+    const paywall = createX402Paywall({ publicOrigin: 'https://ftl.holosol.xyz' })
+
+    // 1) Empty POST 402 probe on marinade/probed-402 flips sticky=true
+    const probe402 = await handleDynamicX402Route(
+      { method: 'POST', headers: { 'user-agent': 'x402scan/1.0' }, rawBody: '' },
+      new URL('https://ftl.holosol.xyz/api/x402/d/marinade/probed-402'),
+      { spawner, paywall },
+    )
+    assert.ok(probe402 && probe402.status === 402)
+    assert.equal(spawner.getRecord('marinade', 'probed-402')?.sticky, true)
+    assert.equal(spawner.getRecord('marinade', 'probed-402')?.probeHits, 1)
+
+    // 2) MCP tool probe on ftl_d_marinade_probed_mcp flips sticky=true
+    const mcpProbe = await dispatchDynamicMcpTool('ftl_d_marinade_probed_mcp', {}, {}, { spawner, paywall })
+    assert.ok(mcpProbe && mcpProbe.status === 402)
+    assert.equal(spawner.getRecord('marinade', 'probed-mcp')?.sticky, true)
+
+    // Advance 40 days (past both 14d idlePruneMs AND 30d recentHitWindowMs!)
+    fakeNow += 40 * 24 * 60 * 60_000
+    const prune = spawner.pruneUnusedEndpoints({ persist: true })
+
+    // ONLY marinade/never-touched (0 probes, 0 calls, not on firehose) goes soft-dormant!
+    assert.deepEqual(prune.prunedKeys, ['marinade/never-touched'])
+    assert.ok(spawner.getRecord('marinade', 'probed-402'), '402-probed endpoint stays sticky')
+    assert.ok(spawner.getRecord('marinade', 'probed-mcp'), 'MCP-probed endpoint stays sticky')
+    assert.ok(spawner.getRecord('orca', 'swap'), 'active firehose DEX program stays protected')
+    assert.ok(spawner.getDormantRecord('marinade', 'never-touched'))
+  })
+
+  it('15. transparently rehydrates soft-dormant endpoints on POST/MCP (zero 404s) and resurrects dormant endpoints cleanly', async () => {
+    let fakeNow = 1_765_000_000_000
+    const persistPath = makeTmpPersistPath('rehydrate')
+
+    // Lightweight in-memory SQLite stub proving SQLite table persistence + rehydration works under both Bun and Node
+    const rows = new Map<string, any>()
+    const fakeSqlite = {
+      exec: (_sql: string) => {},
+      prepare: (sql: string) => ({
+        run: (...params: any[]) => {
+          if (sql.includes('INSERT INTO spawned_x402_endpoints')) {
+            rows.set(String(params[0]), {
+              key: params[0],
+              mcp_tool_name: params[4],
+              status: params[5],
+              record_json: params[14],
+            })
+          }
+        },
+        get: (...params: any[]) => {
+          if (sql.includes('WHERE key = ?')) return rows.get(String(params[0]))
+          if (sql.includes('WHERE mcp_tool_name = ?')) {
+            return [...rows.values()].find((r) => r.mcp_tool_name === String(params[0]))
+          }
+          return undefined
+        },
+        all: () => [...rows.values()],
+      }),
+    }
+
+    const spawner = createDynamicX402Spawner({
+      persistPath,
+      sqliteDb: fakeSqlite,
+      now: () => fakeNow,
+      disableDiscoveryPing: true,
+      autoLoad: false,
+    })
+
+    spawner.recordComposerDiscovery(
+      {
+        address: MARINADE_PROGRAM,
+        recognizedAs: 'marinade',
+        hasPublishedIdl: true,
+        instructions: [
+          { name: 'sleepy_post', nameSource: 'idl', discriminator: [51, 1, 1, 1, 1, 1, 1, 1], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 0 },
+          { name: 'sleepy_mcp', nameSource: 'idl', discriminator: [52, 2, 2, 2, 2, 2, 2, 2], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 0 },
+          { name: 'sleepy_bulk', nameSource: 'idl', discriminator: [53, 3, 3, 3, 3, 3, 3, 3], accounts: [{ name: 'wallet', signer: true, writable: true }], observedIn: 0 },
+        ],
+      },
+      { notifyOrigin: false },
+    )
+
+    // Advance 15d -> all 3 transition to soft-dormant in memory + SQLite
+    fakeNow += 15 * 24 * 60 * 60_000
+    const prune = spawner.pruneUnusedEndpoints({ persist: true })
+    assert.equal(prune.prunedCount, 3)
+    assert.equal(spawner.listRecords().length, 0)
+    assert.equal(spawner.listDormantRecords().length, 3)
+    assert.equal(rows.get('marinade/sleepy-post')?.status, 'dormant')
+
+    const paywall = createX402Paywall({ publicOrigin: 'https://ftl.holosol.xyz' })
+
+    // 1) POST to dormant endpoint auto-rehydrates transparently (HTTP 402, ZERO 404!)
+    const postDormant = await handleDynamicX402Route(
+      { method: 'POST', headers: { 'content-type': 'application/json' }, rawBody: '' },
+      new URL('https://ftl.holosol.xyz/api/x402/d/marinade/sleepy-post'),
+      { spawner, paywall },
+    )
+    assert.ok(postDormant && postDormant.status === 402, 'dormant endpoint must rehydrate instead of 404')
+    assert.ok(spawner.getRecord('marinade', 'sleepy-post'))
+    assert.equal(spawner.getRecord('marinade', 'sleepy-post')?.status, 'active')
+    assert.equal(spawner.getRecord('marinade', 'sleepy-post')?.sticky, true)
+    assert.equal(rows.get('marinade/sleepy-post')?.status, 'active')
+
+    // 2) MCP tool call to dormant endpoint auto-rehydrates transparently (HTTP 402, ZERO null/404!)
+    const mcpDormant = await dispatchDynamicMcpTool('ftl_d_marinade_sleepy_mcp', {}, {}, { spawner, paywall })
+    assert.ok(mcpDormant && mcpDormant.status === 402)
+    assert.ok(spawner.getRecord('marinade', 'sleepy-mcp'))
+    assert.equal(spawner.getUsageStats().rehydratedCount, 2)
+
+    // 3) Bulk resurrect remaining dormant endpoints -> grants fresh 14d window
+    const res = spawner.resurrectDormantEndpoints({ persist: true })
+    assert.equal(res.resurrectedCount, 1)
+    assert.deepEqual(res.resurrectedKeys, ['marinade/sleepy-bulk'])
+    assert.equal(spawner.listRecords().length, 3)
+    assert.equal(spawner.listDormantRecords().length, 0)
+    assert.equal(spawner.getUsageStats().resurrectedCount, 1)
   })
 })

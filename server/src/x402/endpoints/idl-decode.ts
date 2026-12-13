@@ -57,8 +57,9 @@ const MAX_IDL_COMPRESSED_BYTES = 2 * 1024 * 1024
 const MAX_IDL_INFLATED_BYTES = 8 * 1024 * 1024
 const MAX_BORSH_DEPTH = 16
 const MAX_BORSH_VEC_LEN = 256
-const ONCHAIN_IDL_TTL_MS = 10 * 60_000
-const ONCHAIN_IDL_CACHE_MAX = 128
+const ONCHAIN_IDL_TTL_MS = 6 * 60 * 60_000
+const ONCHAIN_IDL_MISS_TTL_MS = 10 * 60_000
+const ONCHAIN_IDL_CACHE_MAX = 1_024
 
 const EVENT_CPI_DISC_HEX = 'e445a52e51cb9a1d'
 const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
@@ -205,7 +206,8 @@ async function fetchOnchainAnchorIdl(
   const cacheKey = `${rpcUrl ?? 'none'}:${programId}`
   if (!bypassCache) {
     const cached = onchainIdlCache.get(cacheKey)
-    if (cached && Date.now() - cached.at < ONCHAIN_IDL_TTL_MS) {
+    const ttl = cached?.entry ? ONCHAIN_IDL_TTL_MS : ONCHAIN_IDL_MISS_TTL_MS
+    if (cached && Date.now() - cached.at < ttl) {
       return { entry: cached.entry, idlPda }
     }
   }

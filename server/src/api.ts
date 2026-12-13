@@ -62,9 +62,38 @@ const handleTokenMeta = createTokenMetaHandler({ dasUrl: config.solanaDasRpc, rp
   tokenProgram: mint => { try { return (db.prepare('SELECT program_id FROM research_holder_state WHERE mint = ?').get(mint) as any)?.program_id ?? null } catch { return null } },
   learn: (mint, meta, complete) => setTokenMeta('solana', mint, meta, complete),
 } })
+let activeFirehoseProgramsCache: { at: number; set: Set<string> } = { at: 0, set: new Set() }
+function isProgramActiveOnFirehose(programId: string): boolean {
+  const nowMs = Date.now()
+  if (nowMs - activeFirehoseProgramsCache.at > 60_000) {
+    const next = new Set<string>(HEADLINER_SEED_PROGRAMS)
+    try {
+      const cutoff = nowMs - 14 * 24 * 60 * 60 * 1000
+      const rows = db.prepare("SELECT DISTINCT venue FROM events WHERE chain = 'solana' AND ts >= ?").all(cutoff) as { venue: string }[]
+      const byVenue = new Map<string, string[]>()
+      for (const [pid, venue] of solanaVenueOf.entries()) {
+        const list = byVenue.get(venue) ?? []
+        list.push(pid)
+        byVenue.set(venue, list)
+      }
+      for (const r of rows) {
+        for (const pid of byVenue.get(r.venue) ?? []) next.add(pid)
+      }
+    } catch {}
+    activeFirehoseProgramsCache = { at: nowMs, set: next }
+  }
+  return activeFirehoseProgramsCache.set.has(programId)
+}
+const HEADLINER_SEED_PROGRAMS = [
+  'Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7', // Stars War (Last-Bidder-Wins)
+  'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY', // toroSOL Sanctum StakePool
+  'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', // toroSOL Orca CLMM (3m5V1Ufe...)
+]
 const x402Spawner = createDynamicX402Spawner({
   persistPath: process.env.FTL_SPAWNED_X402_PATH || path.join(config.dataDir, 'spawned-x402.json'),
   fallbackPersistPath: path.join(config.dataDir, 'spawned-x402.fallback.json'),
+  sqliteDb: db,
+  isProgramActiveOnFirehose,
   composerProgramId: config.lpZapProgramId,
   rpcUrl: config.solanaQuoteRpc,
   rpcFetch: solanaRpcFetch,
@@ -105,11 +134,6 @@ const x402Router = createX402Router(FTL_X402_ENDPOINTS, {
   fleetToken: config.holosolFleetToken,
   services: x402Services,
 })
-const HEADLINER_SEED_PROGRAMS = [
-  'Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7', // Stars War (Last-Bidder-Wins)
-  'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY', // toroSOL Sanctum StakePool
-  'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', // toroSOL Orca CLMM (3m5V1Ufe...)
-]
 const x402DynamicDeps: Omit<DynamicSpawnerDeps, 'res'> = {
   spawner: x402Spawner,
   paywall: x402Router.paywall,
@@ -744,11 +768,12 @@ export function startApi(port: number) {
     if (process.env.FTL_DISABLE_STARTUP_SWEEP !== '1') {
       const stopWares = startWaresRefresher(60_000)
       server.on('close', () => stopWares())
-      const runSweep = () => {
-        x402Spawner.runOpportunisticSweep({ ...x402DynamicDeps, maxPrograms: 10 }).catch(() => {})
+      x402Spawner.resurrectDormantEndpoints({ persist: true })
+      const runSweep = (maxPrograms = 16) => {
+        x402Spawner.runOpportunisticSweep({ ...x402DynamicDeps, maxPrograms }).catch(() => {})
       }
-      setTimeout(runSweep, 12_000).unref()
-      const tSweep = setInterval(runSweep, 10 * 60_000)
+      setTimeout(() => runSweep(37), 12_000).unref()
+      const tSweep = setInterval(() => runSweep(16), 10 * 60_000)
       tSweep.unref()
       server.on('close', () => clearInterval(tSweep))
     }

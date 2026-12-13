@@ -140,8 +140,8 @@ export const FALLBACK_SPAWNED_X402_PATH = '/tmp/ftl-spawned-x402.json'
 export const X402SCAN_REGISTER_URL =
   'https://www.x402scan.com/api/trpc/public.resources.registerFromOrigin'
 
-export const DEFAULT_IDLE_PRUNE_MS = 6 * 60 * 60 * 1000 // 6h unused 0-hit pruning TTL
-export const DEFAULT_RECENT_HIT_WINDOW_MS = 24 * 60 * 60 * 1000 // 24h external hit protection
+export const DEFAULT_IDLE_PRUNE_MS = 14 * 24 * 60 * 60 * 1000 // 14d unused 0-hit soft-dormancy TTL
+export const DEFAULT_RECENT_HIT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000 // 30d external hit protection
 export const MIN_TX_SAMPLES_WITHOUT_IDL = 3
 export const MIN_CONFIDENCE_TO_GRADUATE = 0.75
 export const MIN_DYNAMIC_PRICE_MICRO_USDC = 500
@@ -397,6 +397,10 @@ export interface SpawnedX402EndpointRecord {
   callsServed: number
   settled: number
   revenueUsdcMicro: number
+  probeHits: number
+  sticky: boolean
+  status: 'active' | 'dormant'
+  dormantAt: string | null
   lastHitAt: string | null
   spawnedAt: string
   updatedAt: string
@@ -436,6 +440,9 @@ export interface DynamicX402CatalogEntry {
   callsServed: number
   settled: number
   revenueUsdcMicro: number
+  probeHits: number
+  sticky: boolean
+  status: 'active' | 'dormant'
   lastHitAt: string | null
   spawnedAt: string
   isComposite: boolean
@@ -456,9 +463,24 @@ export interface DiscoveryRefreshResult {
   nextAllowedAt?: string
 }
 
+export interface SqliteStatementLike {
+  run: (...params: any[]) => unknown
+  get: (...params: any[]) => any
+  all: (...params: any[]) => any[]
+}
+
+export interface SqliteDbLike {
+  exec: (sql: string) => unknown
+  prepare: (sql: string) => SqliteStatementLike
+}
+
 export interface SpawnerUsageStats {
   uncapped: true
   activeCount: number
+  dormantCount: number
+  stickyCount: number
+  rehydratedCount: number
+  resurrectedCount: number
   prunedUnusedCount: number
   lastPrunedAt: string | null
   idlePruneMs: number
@@ -471,8 +493,16 @@ export interface PruneResult {
   prunedCount: number
   prunedKeys: string[]
   activeCount: number
+  dormantCount: number
   prunedUnusedCount: number
   lastPrunedAt: string | null
+}
+
+export interface ResurrectResult {
+  resurrectedCount: number
+  resurrectedKeys: string[]
+  activeCount: number
+  dormantCount: number
 }
 
 export interface RecordDiscoveryResult {
@@ -1013,6 +1043,8 @@ async function readRequestRawBody(req: IncomingMessage | DynamicRouteRequestLike
 export interface DynamicX402SpawnerOptions {
   persistPath?: string
   fallbackPersistPath?: string
+  sqliteDb?: SqliteDbLike
+  isProgramActiveOnFirehose?: (programId: string) => boolean
   idlePruneMs?: number
   recentHitWindowMs?: number
   publicOrigin?: string
@@ -1030,10 +1062,21 @@ export interface DynamicX402SpawnerOptions {
 
 const DEPRECATED_LEGACY_PATTERN = /fomox402|GezJEsABGEmZVoXsDKHCCwYvxGPhQFk4hd91MchYQZaM/i
 
+function parsePositiveEnvMs(envName: string, fallback: number, minMs = 0): number {
+  const raw = process.env[envName]
+  if (!raw || !raw.trim()) return fallback
+  const n = Number(raw.trim())
+  if (!Number.isFinite(n) || n < minMs) return fallback
+  return Math.floor(n)
+}
+
 export class DynamicX402Spawner {
   private readonly records = new Map<string, SpawnedX402EndpointRecord>()
+  private readonly dormantRecords = new Map<string, SpawnedX402EndpointRecord>()
   private readonly persistPath: string
   private readonly fallbackPersistPath: string
+  private readonly sqliteDb: SqliteDbLike | null
+  private readonly isProgramActiveOnFirehose?: (programId: string) => boolean
   private readonly idlePruneMs: number
   private readonly recentHitWindowMs: number
   private readonly publicOrigin: string
@@ -1051,7 +1094,10 @@ export class DynamicX402Spawner {
   private lastSweepAt = 0
   private activePersistPath: string | null = null
   private prunedUnusedCount = 0
+  private rehydratedCount = 0
+  private resurrectedCount = 0
   private lastPrunedAt: string | null = null
+  private lastProbePersistAt = 0
 
   constructor(options: DynamicX402SpawnerOptions = {}) {
     this.persistPath =
@@ -1060,8 +1106,17 @@ export class DynamicX402Spawner {
         ? process.env.FTL_SPAWNED_X402_PATH.trim()
         : DEFAULT_SPAWNED_X402_PATH)
     this.fallbackPersistPath = options.fallbackPersistPath ?? FALLBACK_SPAWNED_X402_PATH
-    this.idlePruneMs = Math.max(60_000, options.idlePruneMs ?? DEFAULT_IDLE_PRUNE_MS)
-    this.recentHitWindowMs = Math.max(0, options.recentHitWindowMs ?? DEFAULT_RECENT_HIT_WINDOW_MS)
+    this.sqliteDb = options.sqliteDb ?? null
+    this.isProgramActiveOnFirehose = options.isProgramActiveOnFirehose
+    this.idlePruneMs = Math.max(
+      60_000,
+      options.idlePruneMs ?? parsePositiveEnvMs('FTL_X402_IDLE_PRUNE_MS', DEFAULT_IDLE_PRUNE_MS, 60_000),
+    )
+    this.recentHitWindowMs = Math.max(
+      0,
+      options.recentHitWindowMs ??
+        parsePositiveEnvMs('FTL_X402_RECENT_HIT_WINDOW_MS', DEFAULT_RECENT_HIT_WINDOW_MS, 0),
+    )
     this.publicOrigin = normalizeOrigin(options.publicOrigin)
     this.composerProgramId = options.composerProgramId ?? config.lpZapProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID
     this.rpcUrl = options.rpcUrl ?? config.solanaQuoteRpc ?? config.solanaRpc ?? DEFAULT_HOLOSOL_RPC_URL
@@ -1073,8 +1128,116 @@ export class DynamicX402Spawner {
     this.disableDiscoveryPing = options.disableDiscoveryPing ?? false
     this.now = options.now ?? Date.now
 
+    this.initSqliteSchema()
     if (options.autoLoad !== false) {
       this.loadFromDisk()
+    }
+  }
+
+  private initSqliteSchema(): void {
+    if (!this.sqliteDb) return
+    try {
+      this.sqliteDb.exec(`
+        CREATE TABLE IF NOT EXISTS spawned_x402_endpoints (
+          key TEXT PRIMARY KEY,
+          program_id TEXT NOT NULL,
+          program_slug TEXT NOT NULL,
+          action_slug TEXT NOT NULL,
+          mcp_tool_name TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          sticky INTEGER NOT NULL DEFAULT 0,
+          probe_hits INTEGER NOT NULL DEFAULT 0,
+          calls_served INTEGER NOT NULL DEFAULT 0,
+          settled INTEGER NOT NULL DEFAULT 0,
+          revenue_usdc_micro INTEGER NOT NULL DEFAULT 0,
+          last_hit_at TEXT,
+          dormant_at TEXT,
+          updated_at TEXT NOT NULL,
+          record_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS spawned_x402_status ON spawned_x402_endpoints(status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS spawned_x402_tool ON spawned_x402_endpoints(mcp_tool_name);
+      `)
+    } catch {}
+  }
+
+  private upsertRecordSqlite(rec: SpawnedX402EndpointRecord): void {
+    if (!this.sqliteDb) return
+    try {
+      this.sqliteDb
+        .prepare(
+          `INSERT INTO spawned_x402_endpoints (
+            key, program_id, program_slug, action_slug, mcp_tool_name,
+            status, sticky, probe_hits, calls_served, settled, revenue_usdc_micro,
+            last_hit_at, dormant_at, updated_at, record_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET
+            program_id = excluded.program_id,
+            program_slug = excluded.program_slug,
+            action_slug = excluded.action_slug,
+            mcp_tool_name = excluded.mcp_tool_name,
+            status = excluded.status,
+            sticky = excluded.sticky,
+            probe_hits = excluded.probe_hits,
+            calls_served = excluded.calls_served,
+            settled = excluded.settled,
+            revenue_usdc_micro = excluded.revenue_usdc_micro,
+            last_hit_at = excluded.last_hit_at,
+            dormant_at = excluded.dormant_at,
+            updated_at = excluded.updated_at,
+            record_json = excluded.record_json`,
+        )
+        .run(
+          rec.key,
+          rec.programId,
+          rec.programSlug,
+          rec.actionSlug,
+          rec.mcpToolName,
+          rec.status,
+          rec.sticky ? 1 : 0,
+          rec.probeHits ?? 0,
+          rec.callsServed ?? 0,
+          rec.settled ?? 0,
+          rec.revenueUsdcMicro ?? 0,
+          rec.lastHitAt ?? null,
+          rec.dormantAt ?? null,
+          rec.updatedAt,
+          JSON.stringify(rec),
+        )
+    } catch {}
+  }
+
+  private syncAllToSqlite(): void {
+    if (!this.sqliteDb) return
+    for (const rec of this.records.values()) this.upsertRecordSqlite(rec)
+    for (const rec of this.dormantRecords.values()) this.upsertRecordSqlite(rec)
+  }
+
+  private loadRecordFromSqlite(key: string): SpawnedX402EndpointRecord | null {
+    if (!this.sqliteDb) return null
+    try {
+      const row = this.sqliteDb
+        .prepare('SELECT record_json FROM spawned_x402_endpoints WHERE key = ?')
+        .get(key) as { record_json?: string } | undefined
+      if (!row?.record_json) return null
+      const parsed = JSON.parse(row.record_json)
+      return isPlainObject(parsed) ? this.normalizeHydratedRecord(parsed) : null
+    } catch {
+      return null
+    }
+  }
+
+  private loadRecordByToolFromSqlite(toolName: string): SpawnedX402EndpointRecord | null {
+    if (!this.sqliteDb) return null
+    try {
+      const row = this.sqliteDb
+        .prepare('SELECT record_json FROM spawned_x402_endpoints WHERE mcp_tool_name = ? LIMIT 1')
+        .get(toolName) as { record_json?: string } | undefined
+      if (!row?.record_json) return null
+      const parsed = JSON.parse(row.record_json)
+      return isPlainObject(parsed) ? this.normalizeHydratedRecord(parsed) : null
+    } catch {
+      return null
     }
   }
 
@@ -1092,8 +1255,16 @@ export class DynamicX402Spawner {
     return [...this.records.values()].sort((a, b) => this.rankScore(b) - this.rankScore(a))
   }
 
+  public listDormantRecords(): SpawnedX402EndpointRecord[] {
+    return [...this.dormantRecords.values()].sort((a, b) => this.rankScore(b) - this.rankScore(a))
+  }
+
   public getRecord(programSlug: string, actionSlug: string): SpawnedX402EndpointRecord | undefined {
     return this.records.get(`${programSlug}/${actionSlug}`)
+  }
+
+  public getDormantRecord(programSlug: string, actionSlug: string): SpawnedX402EndpointRecord | undefined {
+    return this.dormantRecords.get(`${programSlug}/${actionSlug}`)
   }
 
   public getRecordByMcpToolName(toolName: string): SpawnedX402EndpointRecord | undefined {
@@ -1103,17 +1274,109 @@ export class DynamicX402Spawner {
     return undefined
   }
 
+  /**
+   * Transparently rehydrates a soft-dormant endpoint from memory or SQLite on demand,
+   * granting it a fresh 14-day survival window and marking it sticky (zero 404s!).
+   */
+  public rehydrateRecord(
+    programSlug: string,
+    actionSlug: string,
+    opts?: { persist?: boolean; markSticky?: boolean },
+  ): SpawnedX402EndpointRecord | undefined {
+    const key = `${programSlug}/${actionSlug}`
+    const active = this.records.get(key)
+    if (active) return active
+
+    const dormant = this.dormantRecords.get(key) ?? this.loadRecordFromSqlite(key)
+    if (!dormant) return undefined
+
+    const nowIso = new Date(this.now()).toISOString()
+    dormant.status = 'active'
+    dormant.dormantAt = null
+    dormant.lastSeenAt = nowIso
+    dormant.lastHitAt = nowIso
+    dormant.updatedAt = nowIso
+    dormant.probeHits = (dormant.probeHits ?? 0) + 1
+    if (opts?.markSticky !== false) dormant.sticky = true
+
+    this.dormantRecords.delete(key)
+    this.records.set(key, dormant)
+    this.rehydratedCount += 1
+    this.upsertRecordSqlite(dormant)
+    if (opts?.persist !== false) {
+      this.saveToDisk()
+    }
+    return dormant
+  }
+
+  public rehydrateByMcpToolName(
+    toolName: string,
+    opts?: { persist?: boolean },
+  ): SpawnedX402EndpointRecord | undefined {
+    const active = this.getRecordByMcpToolName(toolName)
+    if (active) return active
+
+    let dormant: SpawnedX402EndpointRecord | undefined
+    for (const rec of this.dormantRecords.values()) {
+      if (rec.mcpToolName === toolName) {
+        dormant = rec
+        break
+      }
+    }
+    if (!dormant) {
+      dormant = this.loadRecordByToolFromSqlite(toolName) ?? undefined
+    }
+    if (!dormant) return undefined
+    return this.rehydrateRecord(dormant.programSlug, dormant.actionSlug, opts)
+  }
+
+  /**
+   * Re-activates all valid dormant endpoints back into active status with a fresh
+   * 14-day survival window.
+   */
+  public resurrectDormantEndpoints(opts?: { persist?: boolean }): ResurrectResult {
+    const nowIso = new Date(this.now()).toISOString()
+    const resurrectedKeys: string[] = []
+    for (const [key, rec] of [...this.dormantRecords.entries()]) {
+      if (this.isDisallowedProgram(rec.programId)) continue
+      rec.status = 'active'
+      rec.dormantAt = null
+      rec.lastSeenAt = nowIso
+      rec.updatedAt = nowIso
+      this.dormantRecords.delete(key)
+      this.records.set(key, rec)
+      this.upsertRecordSqlite(rec)
+      resurrectedKeys.push(key)
+      this.resurrectedCount += 1
+    }
+    if (opts?.persist !== false && resurrectedKeys.length > 0) {
+      this.saveToDisk()
+    }
+    return {
+      resurrectedCount: resurrectedKeys.length,
+      resurrectedKeys,
+      activeCount: this.records.size,
+      dormantCount: this.dormantRecords.size,
+    }
+  }
+
   public getUsageStats(): SpawnerUsageStats {
     const nowMs = this.now()
     let protectedPaidCount = 0
     let protectedRecentHitCount = 0
+    let stickyCount = 0
     for (const rec of this.records.values()) {
+      if (rec.sticky) stickyCount++
       if (this.isPaidProtected(rec)) protectedPaidCount++
       else if (this.isRecentHitProtected(rec, nowMs)) protectedRecentHitCount++
     }
     return {
       uncapped: true,
       activeCount: this.records.size,
+      dormantCount: this.dormantRecords.size,
+      stickyCount,
+      rehydratedCount: this.rehydratedCount,
+      resurrectedCount: this.resurrectedCount,
       prunedUnusedCount: this.prunedUnusedCount,
       lastPrunedAt: this.lastPrunedAt,
       idlePruneMs: this.idlePruneMs,
@@ -1124,7 +1387,41 @@ export class DynamicX402Spawner {
   }
 
   /**
-   * Records an external or settled hit against an active dynamic endpoint so
+   * Records ANY discovery/probe/402/MCP/GET hit against an active dynamic endpoint,
+   * flipping it `sticky = true` so it is protected from auto-dormancy.
+   */
+  public recordEndpointProbe(
+    keyOrProgramSlug: string,
+    actionSlugOrOpts?: string | { atMs?: number; persist?: boolean },
+    maybeOpts?: { atMs?: number; persist?: boolean },
+  ): boolean {
+    const key =
+      typeof actionSlugOrOpts === 'string'
+        ? `${keyOrProgramSlug}/${actionSlugOrOpts}`
+        : keyOrProgramSlug
+    const opts = typeof actionSlugOrOpts === 'string' ? maybeOpts : actionSlugOrOpts
+    const rec = this.records.get(key)
+    if (!rec) return false
+
+    const hitMs = opts?.atMs ?? this.now()
+    const hitIso = new Date(hitMs).toISOString()
+    const becameSticky = !rec.sticky
+    rec.probeHits = (rec.probeHits ?? 0) + 1
+    rec.sticky = true
+    rec.lastHitAt = hitIso
+    rec.lastSeenAt = hitIso
+    rec.updatedAt = hitIso
+    this.upsertRecordSqlite(rec)
+
+    if (opts?.persist !== false && (becameSticky || hitMs - this.lastProbePersistAt >= 30_000)) {
+      this.lastProbePersistAt = hitMs
+      this.saveToDisk()
+    }
+    return true
+  }
+
+  /**
+   * Records an external or settled execution hit against an active dynamic endpoint so
    * usage-based pruning protects paid and recently-hit endpoints.
    */
   public recordEndpointHit(
@@ -1145,6 +1442,7 @@ export class DynamicX402Spawner {
     const hitMs = opts?.atMs ?? this.now()
     const hitIso = new Date(hitMs).toISOString()
     rec.callsServed = (rec.callsServed ?? 0) + 1
+    rec.sticky = true
     if (opts?.settled || (opts?.revenueUsdcMicro ?? 0) > 0) {
       rec.settled = (rec.settled ?? 0) + 1
       const delta =
@@ -1157,6 +1455,7 @@ export class DynamicX402Spawner {
     rec.lastCalledAt = hitIso
     rec.lastSeenAt = hitIso
     rec.updatedAt = hitIso
+    this.upsertRecordSqlite(rec)
     if (opts?.persist !== false) {
       this.saveToDisk()
     }
@@ -1165,10 +1464,18 @@ export class DynamicX402Spawner {
 
   public clear(opts?: { persist?: boolean }): void {
     this.records.clear()
+    this.dormantRecords.clear()
     this.lastDiscoveryRefreshByOrigin.clear()
     this.lastSweepAt = 0
     this.prunedUnusedCount = 0
+    this.rehydratedCount = 0
+    this.resurrectedCount = 0
     this.lastPrunedAt = null
+    if (this.sqliteDb) {
+      try {
+        this.sqliteDb.exec('DELETE FROM spawned_x402_endpoints')
+      } catch {}
+    }
     if (opts?.persist) this.saveToDisk()
   }
 
@@ -1197,6 +1504,19 @@ export class DynamicX402Spawner {
     return false
   }
 
+  private isStickyOrProtected(rec: SpawnedX402EndpointRecord, nowMs: number): boolean {
+    if (rec.sticky) return true
+    if (this.isPaidProtected(rec)) return true
+    if (this.isRecentHitProtected(rec, nowMs)) return true
+    if ((rec.callsServed ?? 0) > 0 || (rec.probeHits ?? 0) > 0) return true
+    if (typeof this.isProgramActiveOnFirehose === 'function') {
+      try {
+        if (this.isProgramActiveOnFirehose(rec.programId)) return true
+      } catch {}
+    }
+    return false
+  }
+
   private getLastTouchMs(rec: SpawnedX402EndpointRecord): number {
     const times = [rec.lastHitAt, rec.lastCalledAt, rec.lastSeenAt, rec.spawnedAt]
       .filter((t): t is string => typeof t === 'string' && t.length > 0)
@@ -1216,9 +1536,10 @@ export class DynamicX402Spawner {
       ? 10.0 + Math.log1p((rec.settled ?? 0) * 5 + (rec.revenueUsdcMicro ?? 0) / 500)
       : 0
     const recentHitBonus = this.isRecentHitProtected(rec, nowMs)
-      ? 4.0 + Math.log1p(rec.callsServed * 2)
+      ? 4.0 + Math.log1p((rec.callsServed + (rec.probeHits ?? 0)) * 2)
       : 0
-    const activityScore = Math.log1p(rec.callsServed * 3 + rec.txSamples) * 0.45
+    const stickyBonus = rec.sticky ? 1.5 : 0
+    const activityScore = Math.log1p(rec.callsServed * 3 + (rec.probeHits ?? 0) + rec.txSamples) * 0.45
     return (
       rec.confidence * 2.0 +
       activityScore +
@@ -1226,31 +1547,34 @@ export class DynamicX402Spawner {
       sourceBonus +
       compositeBonus +
       paidBonus +
-      recentHitBonus
+      recentHitBonus +
+      stickyBonus
     )
   }
 
   /**
-   * Usage-based pruning ONLY (never headcount-based):
-   * Removes ONLY genuinely unused, cold 0-hit dynamic endpoints whose idle time
-   * exceeds `idlePruneMs` (default 6h).
-   * NEVER prunes endpoints with `revenueUsdcMicro > 0`, `settled > 0`, or
-   * external hits within `recentHitWindowMs` (default 24h).
+   * Generous soft-dormancy pass (never headcount-based, never hard-deletes):
+   * Marks ONLY genuinely unused, 0-hit, non-sticky, zero-firehose-activity endpoints
+   * whose idle time exceeds `idlePruneMs` (default 14 days) as `dormant` in memory + SQLite.
+   * Any subsequent hit transparently rehydrates the dormant endpoint with zero 404s.
    */
   public pruneUnusedEndpoints(opts?: { persist?: boolean }): PruneResult {
     const nowMs = this.now()
     const nowIso = new Date(nowMs).toISOString()
     const prunedKeys: string[] = []
 
-    for (const [key, rec] of this.records.entries()) {
-      if (this.isPaidProtected(rec)) continue
-      if (this.isRecentHitProtected(rec, nowMs)) continue
-      if ((rec.callsServed ?? 0) > 0) continue
+    for (const [key, rec] of [...this.records.entries()]) {
+      if (this.isStickyOrProtected(rec, nowMs)) continue
 
       const lastTouchMs = this.getLastTouchMs(rec)
       const idleMs = lastTouchMs > 0 ? Math.max(0, nowMs - lastTouchMs) : this.idlePruneMs
       if (idleMs >= this.idlePruneMs) {
+        rec.status = 'dormant'
+        rec.dormantAt = nowIso
+        rec.updatedAt = nowIso
         this.records.delete(key)
+        this.dormantRecords.set(key, rec)
+        this.upsertRecordSqlite(rec)
         prunedKeys.push(key)
         this.prunedUnusedCount += 1
         this.lastPrunedAt = nowIso
@@ -1265,6 +1589,7 @@ export class DynamicX402Spawner {
       prunedCount: prunedKeys.length,
       prunedKeys,
       activeCount: this.records.size,
+      dormantCount: this.dormantRecords.size,
       prunedUnusedCount: this.prunedUnusedCount,
       lastPrunedAt: this.lastPrunedAt,
     }
@@ -1280,7 +1605,7 @@ export class DynamicX402Spawner {
   /**
    * Starts an optional unref'd periodic usage-pruning timer (returns a stop function).
    */
-  public startPeriodicPruning(intervalMs = 10 * 60_000): () => void {
+  public startPeriodicPruning(intervalMs = 60 * 60_000): () => void {
     const safeMs = Math.max(10_000, Math.floor(intervalMs))
     const timer = setInterval(() => {
       try {
@@ -1296,7 +1621,10 @@ export class DynamicX402Spawner {
     return fields.some((f) => typeof f === 'string' && DEPRECATED_LEGACY_PATTERN.test(f))
   }
 
-  private normalizeHydratedRecord(item: Record<string, unknown>): SpawnedX402EndpointRecord | null {
+  private normalizeHydratedRecord(
+    item: Record<string, unknown>,
+    defaultStatus: 'active' | 'dormant' = 'active',
+  ): SpawnedX402EndpointRecord | null {
     if (this.isDeprecatedLegacyEntry(item)) return null
     const programId = typeof item.programId === 'string' ? item.programId : ''
     const programSlug = typeof item.programSlug === 'string' ? item.programSlug : ''
@@ -1312,13 +1640,24 @@ export class DynamicX402Spawner {
     const callsServed = Math.max(0, Math.floor(Number(item.callsServed ?? 0)))
     const settled = Math.max(0, Math.floor(Number(item.settled ?? 0)))
     const revenueUsdcMicro = Math.max(0, Math.floor(Number(item.revenueUsdcMicro ?? 0)))
+    const probeHits = Math.max(0, Math.floor(Number(item.probeHits ?? 0)))
     const lastCalledAt = typeof item.lastCalledAt === 'string' ? item.lastCalledAt : null
     const lastHitAt = typeof item.lastHitAt === 'string' ? item.lastHitAt : lastCalledAt
+    const sticky = Boolean(
+      item.sticky || callsServed > 0 || settled > 0 || revenueUsdcMicro > 0 || probeHits > 0,
+    )
+    const status: 'active' | 'dormant' =
+      item.status === 'dormant' ? 'dormant' : item.status === 'active' ? 'active' : defaultStatus
+    const dormantAt = status === 'dormant' && typeof item.dormantAt === 'string' ? item.dormantAt : null
     const rec: SpawnedX402EndpointRecord = {
       ...(item as unknown as SpawnedX402EndpointRecord),
       callsServed,
       settled,
       revenueUsdcMicro,
+      probeHits,
+      sticky,
+      status,
+      dormantAt,
       lastHitAt,
       lastCalledAt,
     }
@@ -1328,6 +1667,7 @@ export class DynamicX402Spawner {
   }
 
   private loadFromDisk(): void {
+    let dirty = false
     const candidates = [this.persistPath]
     if (this.fallbackPersistPath && this.fallbackPersistPath !== this.persistPath) {
       candidates.push(this.fallbackPersistPath)
@@ -1342,6 +1682,8 @@ export class DynamicX402Spawner {
             0,
             Math.floor(Number(parsed.prunedUnusedCount ?? parsed.evictedCount ?? 0)),
           )
+          this.rehydratedCount = Math.max(0, Math.floor(Number(parsed.rehydratedCount ?? 0)))
+          this.resurrectedCount = Math.max(0, Math.floor(Number(parsed.resurrectedCount ?? 0)))
           this.lastPrunedAt =
             typeof parsed.lastPrunedAt === 'string'
               ? parsed.lastPrunedAt
@@ -1350,48 +1692,101 @@ export class DynamicX402Spawner {
                 : null
         }
         const list = Array.isArray(parsed?.endpoints) ? parsed.endpoints : Array.isArray(parsed) ? parsed : []
-        let dirty = false
         for (const item of list) {
           if (!isPlainObject(item)) continue
           if (this.isDeprecatedLegacyEntry(item)) {
             dirty = true
             continue
           }
-          const rec = this.normalizeHydratedRecord(item)
-          if (rec) this.records.set(rec.key, rec)
+          const rec = this.normalizeHydratedRecord(item, 'active')
+          if (rec) {
+            if (rec.status === 'dormant') this.dormantRecords.set(rec.key, rec)
+            else this.records.set(rec.key, rec)
+          }
+        }
+        const dormantList = Array.isArray(parsed?.dormantEndpoints) ? parsed.dormantEndpoints : []
+        for (const item of dormantList) {
+          if (!isPlainObject(item)) continue
+          if (this.isDeprecatedLegacyEntry(item)) {
+            dirty = true
+            continue
+          }
+          const rec = this.normalizeHydratedRecord(item, 'dormant')
+          if (rec && !this.records.has(rec.key)) {
+            rec.status = 'dormant'
+            this.dormantRecords.set(rec.key, rec)
+          }
         }
         // Immediately promote all legacy persisted candidateQueue entries into active live routes!
         const legacyQueued = Array.isArray(parsed?.candidateQueue) ? parsed.candidateQueue : []
         if (legacyQueued.length > 0) dirty = true
         for (const item of legacyQueued) {
           if (!isPlainObject(item)) continue
-          const rec = this.normalizeHydratedRecord(item)
+          const rec = this.normalizeHydratedRecord(item, 'active')
           if (rec && !this.records.has(rec.key)) {
+            rec.status = 'active'
+            rec.dormantAt = null
             this.records.set(rec.key, rec)
           }
         }
         this.activePersistPath = filePath
-        if (dirty) this.saveToDisk()
-        return
+        break
       } catch {
         // Ignore corrupt or unreadable file and try fallback.
       }
     }
+
+    // Merge any records stored in SQLite (active or soft-dormant)
+    if (this.sqliteDb) {
+      try {
+        const rows = this.sqliteDb
+          .prepare('SELECT status, record_json FROM spawned_x402_endpoints')
+          .all() as Array<{ status?: string; record_json?: string }>
+        for (const row of rows) {
+          if (!row?.record_json) continue
+          try {
+            const parsed = JSON.parse(row.record_json)
+            if (!isPlainObject(parsed)) continue
+            const rec = this.normalizeHydratedRecord(
+              parsed,
+              row.status === 'dormant' ? 'dormant' : 'active',
+            )
+            if (!rec) continue
+            if (rec.status === 'dormant') {
+              if (!this.records.has(rec.key) && !this.dormantRecords.has(rec.key)) {
+                this.dormantRecords.set(rec.key, rec)
+              }
+            } else if (!this.records.has(rec.key)) {
+              this.dormantRecords.delete(rec.key)
+              this.records.set(rec.key, rec)
+            }
+          } catch {}
+        }
+      } catch {}
+      this.syncAllToSqlite()
+    }
+
+    if (dirty) this.saveToDisk()
   }
 
   public saveToDisk(): string | null {
+    this.syncAllToSqlite()
     const payload = JSON.stringify(
       {
-        version: 4,
+        version: 5,
         uncapped: true,
         updatedAt: new Date(this.now()).toISOString(),
         count: this.records.size,
         activeCount: this.records.size,
+        dormantCount: this.dormantRecords.size,
+        rehydratedCount: this.rehydratedCount,
+        resurrectedCount: this.resurrectedCount,
         prunedUnusedCount: this.prunedUnusedCount,
         lastPrunedAt: this.lastPrunedAt,
         idlePruneMs: this.idlePruneMs,
         recentHitWindowMs: this.recentHitWindowMs,
         endpoints: this.listRecords(),
+        dormantEndpoints: this.listDormantRecords(),
       },
       null,
       2,
@@ -1885,7 +2280,7 @@ export class DynamicX402Spawner {
 
     for (const cluster of clusters) {
       const key = `${programSlug}/${cluster.actionSlug}`
-      const existing = this.records.get(key)
+      const existing = this.records.get(key) ?? this.dormantRecords.get(key)
 
       // Compute combined sample count & confidence
       const mergedSigs = new Set<string>([...(existing?.sampleSignatures ?? []), ...cluster.signatures])
@@ -2012,6 +2407,16 @@ export class DynamicX402Spawner {
         callsServed: existing?.callsServed ?? 0,
         settled: existing?.settled ?? 0,
         revenueUsdcMicro: existing?.revenueUsdcMicro ?? 0,
+        probeHits: existing?.probeHits ?? 0,
+        sticky: Boolean(
+          existing?.sticky ||
+            (existing?.callsServed ?? 0) > 0 ||
+            (existing?.settled ?? 0) > 0 ||
+            (existing?.revenueUsdcMicro ?? 0) > 0 ||
+            (existing?.probeHits ?? 0) > 0,
+        ),
+        status: 'active',
+        dormantAt: null,
         lastHitAt: existing?.lastHitAt ?? existing?.lastCalledAt ?? null,
         spawnedAt: existing?.spawnedAt ?? nowIso,
         updatedAt: nowIso,
@@ -2032,9 +2437,11 @@ export class DynamicX402Spawner {
         continue
       }
 
-      // Uncapped immediate graduation: every properly qualified action materializes live immediately!
+      // Uncapped immediate graduation (also auto-resurrects if previously dormant)!
       const wasActive = this.records.has(key)
+      this.dormantRecords.delete(key)
       this.records.set(key, record)
+      this.upsertRecordSqlite(record)
       if (wasActive) updated.push(record)
       else graduated.push(record)
     }
@@ -2292,6 +2699,9 @@ export class DynamicX402Spawner {
       const nowMs = this.now()
       const hitIso = new Date(nowMs).toISOString()
       record.callsServed += 1
+      record.sticky = true
+      record.status = 'active'
+      record.dormantAt = null
       record.lastHitAt = hitIso
       record.lastCalledAt = hitIso
       record.lastSeenAt = hitIso
@@ -2305,6 +2715,7 @@ export class DynamicX402Spawner {
             (record.revenueUsdcMicro ?? 0) + (Number.isFinite(amt) && amt > 0 ? Math.floor(amt) : record.priceMicroUsdc)
         }
       }
+      this.upsertRecordSqlite(record)
       if (runtimeOpts?.persist !== false) {
         this.saveToDisk()
       }
@@ -2428,6 +2839,9 @@ export class DynamicX402Spawner {
         callsServed: rec.callsServed,
         settled: rec.settled ?? 0,
         revenueUsdcMicro: rec.revenueUsdcMicro ?? 0,
+        probeHits: rec.probeHits ?? 0,
+        sticky: Boolean(rec.sticky),
+        status: rec.status ?? 'active',
         lastHitAt: rec.lastHitAt ?? rec.lastCalledAt ?? null,
         spawnedAt: rec.spawnedAt,
         isComposite: rec.isComposite,
@@ -2792,8 +3206,9 @@ export async function dispatchDynamicMcpTool(
   deps: DynamicSpawnerDeps = {},
 ): Promise<X402HttpResult | null> {
   const spawner = deps.spawner ?? getDefaultDynamicSpawner()
-  const record = spawner.getRecordByMcpToolName(toolName)
+  const record = spawner.getRecordByMcpToolName(toolName) ?? spawner.rehydrateByMcpToolName(toolName)
   if (!record) return null
+  spawner.recordEndpointProbe(record.key)
   const paywall =
     deps.paywall ??
     createX402Paywall({
@@ -2857,6 +3272,10 @@ export async function handleDynamicX402Route(
       uncapped: true,
       count: records.length,
       activeCount: usageStats.activeCount,
+      dormantCount: usageStats.dormantCount,
+      stickyCount: usageStats.stickyCount,
+      rehydratedCount: usageStats.rehydratedCount,
+      resurrectedCount: usageStats.resurrectedCount,
       prunedUnusedCount: usageStats.prunedUnusedCount,
       lastPrunedAt: usageStats.lastPrunedAt,
       idlePruneMs: usageStats.idlePruneMs,
@@ -2884,6 +3303,9 @@ export async function handleDynamicX402Route(
         callsServed: r.callsServed,
         settled: r.settled ?? 0,
         revenueUsdcMicro: r.revenueUsdcMicro ?? 0,
+        probeHits: r.probeHits ?? 0,
+        sticky: Boolean(r.sticky),
+        status: r.status ?? 'active',
         lastHitAt: r.lastHitAt ?? r.lastCalledAt ?? null,
         spawnedAt: r.spawnedAt,
       })),
@@ -2978,7 +3400,7 @@ export async function handleDynamicX402Route(
     })
   }
 
-  const record = spawner.getRecord(programSlug, actionSlug)
+  const record = spawner.getRecord(programSlug, actionSlug) ?? spawner.rehydrateRecord(programSlug, actionSlug)
   if (!record) {
     return emit({
       status: 404,
@@ -2986,6 +3408,9 @@ export async function handleDynamicX402Route(
       body: { ok: false, error: `Dynamic x402 endpoint ${programSlug}/${actionSlug} not found`, code: 'not_found' },
     })
   }
+
+  // Any hit (GET manifest, x402scan discovery, 402 probe, or 200 execution) makes the endpoint sticky!
+  spawner.recordEndpointProbe(record.key)
 
   // 3a. Per-group Discoverability++ manifest card: GET / HEAD
   if (method === 'GET' || method === 'HEAD') {

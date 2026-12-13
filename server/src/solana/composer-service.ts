@@ -316,7 +316,8 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     const shipped = loadShippedIdl(programId)
     if (shipped) return shipped
     const cached = onchainIdlCache.get(programId)
-    if (cached && Date.now() - cached.at < 10 * 60_000) return cached.idl
+    const ttlMs = cached?.idl ? 6 * 60 * 60_000 : 10 * 60_000
+    if (cached && Date.now() - cached.at < ttlMs) return cached.idl
     try {
       const pid = new PublicKey(programId)
       const [base] = PublicKey.findProgramAddressSync([], pid)
