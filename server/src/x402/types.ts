@@ -5,6 +5,9 @@ export const SOLANA_MAINNET_CAIP2 = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp' as
 export const SOLANA_USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' as const
 export const FTL_PAY_TO_OWNER = 'EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv' as const
 export const FTL_PAY_TO_USDC_ATA = 'GpbdS3gc7c78u9GdYehUiSnTQEoF52wsdXrpXTWa2dXK' as const
+export const BASE_MAINNET_CAIP2 = 'eip155:8453' as const
+export const BASE_USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' as const
+export const FTL_PAY_TO_EVM = '0x8A193833B5a78dB53E70e3a4a4f9bbb5975F3FC1' as const
 export const LP_ZAP_PROGRAM_ID = 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ' as const
 export const HOLOSOL_CLAIM_URL = 'https://holosol.xyz/x402/claim' as const
 export const HOLOSOL_SESSION_BASE_URL = 'https://holosol.xyz/s/' as const
@@ -104,22 +107,24 @@ export interface X402Resource {
 }
 
 export interface X402PaymentRequirementsExtra {
-  feePayer: string
+  feePayer?: string
+  name?: string
+  version?: string
   facilitator: string
   facilitatorName: string
-  payToAta: string
+  payToAta?: string
   symbol: 'USDC'
   decimals: 6
   gasless: true
-  gasCostSol: 0
+  gasCostSol?: 0
 }
 
 export interface X402PaymentRequirements {
   scheme: 'exact'
-  network: typeof SOLANA_MAINNET_CAIP2
+  network: typeof SOLANA_MAINNET_CAIP2 | typeof BASE_MAINNET_CAIP2
   amount: string
-  asset: typeof SOLANA_USDC_MINT
-  payTo: typeof FTL_PAY_TO_OWNER
+  asset: typeof SOLANA_USDC_MINT | typeof BASE_USDC_ADDRESS
+  payTo: typeof FTL_PAY_TO_OWNER | typeof FTL_PAY_TO_EVM
   maxTimeoutSeconds: number
   extra: X402PaymentRequirementsExtra
 }
@@ -163,7 +168,9 @@ export interface X402PaymentPayload {
     extra?: Record<string, unknown>
   }
   payload: {
-    transaction: string
+    transaction?: string
+    signature?: string
+    authorization?: Record<string, unknown>
     [key: string]: unknown
   }
 }

@@ -1091,7 +1091,7 @@ function buildAcceptsForAmount(
   facilitators: readonly X402FacilitatorInfo[],
 ) {
   const priceUsd = formatMicroUsdcToUsd(amountMicro)
-  return facilitators.map(fac => ({
+  const rails: Record<string, unknown>[] = facilitators.map(fac => ({
     scheme: 'exact',
     network: SOLANA_CAIP2,
     amount: String(amountMicro),
@@ -1109,6 +1109,28 @@ function buildAcceptsForAmount(
       zeroSolGas: fac.zeroSolGas,
     },
   }))
+  const evmFac = facilitators.find(f => f.id === 'payai') ?? facilitators[0]
+  if (evmFac) {
+    rails.push({
+      scheme: 'exact',
+      network: 'eip155:8453',
+      amount: String(amountMicro),
+      asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+      payTo: '0x8A193833B5a78dB53E70e3a4a4f9bbb5975F3FC1',
+      maxTimeoutSeconds: 60,
+      extra: {
+        name: 'USD Coin',
+        version: '2',
+        facilitator: evmFac.url,
+        facilitatorName: evmFac.name,
+        symbol: 'USDC',
+        decimals: 6,
+        priceUsd,
+        gasless: true,
+      },
+    })
+  }
+  return rails
 }
 
 export function buildBazaarExtension(ep: X402CatalogEndpoint) {

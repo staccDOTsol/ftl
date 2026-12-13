@@ -152,8 +152,12 @@ describe('FTL x402 catalog, OpenAPI 3.1 (pay v0.30.0), MCP, and Agent Card', () 
 
     // Every endpoint carries Bazaar Draft 2020-12 extension & fits easily in 12 KiB PAYMENT-REQUIRED budget
     for (const ep of manifest.endpoints) {
-      assert.equal(ep.accepts.length, FTL_X402_FACILITATORS.length)
-      for (const acc of ep.accepts) {
+      assert.equal(ep.accepts.length, FTL_X402_FACILITATORS.length + 1)
+      const solAccepts = ep.accepts.filter((a: any) => a.network === SOLANA_CAIP2)
+      const baseAccepts = ep.accepts.filter((a: any) => a.network === 'eip155:8453')
+      assert.equal(solAccepts.length, FTL_X402_FACILITATORS.length)
+      assert.equal(baseAccepts.length, 1)
+      for (const acc of solAccepts) {
         assert.equal(acc.scheme, 'exact')
         assert.equal(acc.network, SOLANA_CAIP2)
         assert.equal(acc.asset, SOLANA_USDC_MINT)
@@ -161,6 +165,12 @@ describe('FTL x402 catalog, OpenAPI 3.1 (pay v0.30.0), MCP, and Agent Card', () 
         assert.equal(acc.extra.payToAta, SOLANA_USDC_ATA)
         assert.equal(acc.amount, String(ep.priceUsdcMicro))
       }
+      assert.equal(baseAccepts[0].scheme, 'exact')
+      assert.equal(baseAccepts[0].asset, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913')
+      assert.equal(baseAccepts[0].payTo, '0x8A193833B5a78dB53E70e3a4a4f9bbb5975F3FC1')
+      assert.equal(baseAccepts[0].extra.name, 'USD Coin')
+      assert.equal(baseAccepts[0].extra.version, '2')
+      assert.equal(baseAccepts[0].amount, String(ep.priceUsdcMicro))
       assert.equal(ep.extensions.bazaar.schema.$schema, 'https://json-schema.org/draft/2020-12/schema')
       assert.equal(ep.extensions.bazaar.info.input.type, 'http')
       assert.equal(ep.extensions.bazaar.info.input.method, 'POST')

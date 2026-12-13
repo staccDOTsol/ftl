@@ -135,10 +135,10 @@ test('empty/unpaid POST returns HTTP 402 with Bazaar v2 PAYMENT-REQUIRED <= 12,2
   assert.equal(decoded.resource.description, spec.summary)
   assert.equal(decoded.resource.mimeType, 'application/json')
 
-  // All 3 pinned 0-SOL-gas Solana USDC rails
-  assert.equal(decoded.accepts.length, 3)
+  // All 3 pinned 0-SOL-gas Solana USDC rails + 1 Base eip155:8453 USDC rail
+  assert.equal(decoded.accepts.length, 4)
   assert.deepEqual(
-    decoded.accepts.map((a: any) => ({
+    decoded.accepts.slice(0, 3).map((a: any) => ({
       name: a.extra.facilitatorName,
       url: a.extra.facilitator,
       feePayer: a.extra.feePayer,
@@ -163,6 +163,11 @@ test('empty/unpaid POST returns HTTP 402 with Bazaar v2 PAYMENT-REQUIRED <= 12,2
       gasCostSol: 0,
     })),
   )
+  assert.equal(decoded.accepts[3].network, 'eip155:8453')
+  assert.equal(decoded.accepts[3].asset, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913')
+  assert.equal(decoded.accepts[3].payTo, '0x8A193833B5a78dB53E70e3a4a4f9bbb5975F3FC1')
+  assert.equal(decoded.accepts[3].extra.name, 'USD Coin')
+  assert.equal(decoded.accepts[3].extra.version, '2')
 
   // Bazaar v2 extension schema compliance
   const bazaar = decoded.extensions.bazaar
@@ -205,8 +210,56 @@ test('oversized endpoint schemas compact automatically so PAYMENT-REQUIRED stays
   assert.ok(built.headerBytes <= PAYMENT_REQUIRED_HEADER_MAX_BYTES)
   const decoded = JSON.parse(Buffer.from(built.headerValue, 'base64').toString('utf8'))
   assert.equal(decoded.x402Version, 2)
-  assert.equal(decoded.accepts.length, 3)
+  assert.equal(decoded.accepts.length, 4)
+  assert.ok(decoded.resource.tags.length <= 5)
   assert.equal(decoded.extensions.bazaar.schema.$schema, 'https://json-schema.org/draft/2020-12/schema')
+})
+
+test('verifies and settles Base eip155:8453 EIP-3009 USDC payment via PayAI', async () => {
+  const calls: Array<{ url: string; body: any }> = []
+  const mockFetch: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    calls.push({ url, body })
+    if (url.endsWith('/verify')) return Response.json({ isValid: true, payer: '0x1111111111111111111111111111111111111111' })
+    if (url.endsWith('/settle')) return Response.json({ success: true, transaction: '0xbase_tx_hash_123', network: 'eip155:8453', payer: '0x1111111111111111111111111111111111111111' })
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+  const paywall = createX402Paywall({ fetch: mockFetch })
+  const spec = makeSampleSpec()
+  const evmPayload = {
+    x402Version: 2,
+    accepted: {
+      scheme: 'exact',
+      network: 'eip155:8453',
+      amount: '500',
+      asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+      payTo: '0x8A193833B5a78dB53E70e3a4a4f9bbb5975F3FC1',
+      maxTimeoutSeconds: 60,
+      extra: { name: 'USD Coin', version: '2' },
+    },
+    payload: {
+      signature: '0x' + 'ab'.repeat(65),
+      authorization: { from: '0x1111111111111111111111111111111111111111', to: '0x8A193833B5a78dB53E70e3a4a4f9bbb5975F3FC1', value: '500' },
+    },
+  }
+  const res = await paywall.handleRequest(spec, {
+    method: 'POST',
+    path: spec.path,
+    headers: {
+      'content-type': 'application/json',
+      'payment-signature': Buffer.from(JSON.stringify(evmPayload)).toString('base64'),
+    },
+    rawBody: JSON.stringify({ mint: 'So11111111111111111111111111111111111111112' }),
+  })
+  assert.equal(res.status, 200)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].body.accepted.network, 'eip155:8453')
+  assert.equal(calls[0].body.accepted.extra.name, 'USD Coin')
+  assert.equal(calls[0].body.accepted.extra.version, '2')
+  const pr = JSON.parse(Buffer.from(res.headers['PAYMENT-RESPONSE'], 'base64').toString('utf8'))
+  assert.equal(pr.network, 'eip155:8453')
+  assert.equal(pr.asset, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913')
 })
 
 test('verifies and settles via all 3 pinned facilitators (PayAI, Kobaru, Ultravioleta) with exact x402-rs v2 envelope', async () => {

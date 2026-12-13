@@ -478,8 +478,15 @@ function send(ws: WebSocket, m: ServerMsg) { if (ws.readyState === 1 && ws.buffe
 export function startApi(port: number) {
   const server = http.createServer(async (req, res) => {
     res.setHeader('access-control-allow-origin', '*')
-    res.setHeader('access-control-allow-headers', 'content-type, x-ftl-pubkey, x-ftl-ts, x-ftl-sig')
-    res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
+    res.setHeader(
+      'access-control-allow-headers',
+      'content-type, authorization, accept, payment-signature, x-payment, sign-in-with-x, x-holosol-session, x-holosol-session-url, x-holosol-fleet-token, x-holosol-force-402, mcp-session-id, x-ftl-pubkey, x-ftl-ts, x-ftl-sig',
+    )
+    res.setHeader(
+      'access-control-expose-headers',
+      'PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE, X-FTL-X402-Auth, X-FTL-X402-Tag, X-FTL-X402-Endpoint, X-FTL-X402-Price-Usdc-Micro, X-FTL-X402-Facilitator, X-FTL-Trial, X-FTL-Trial-Remaining, X-FTL-Zero-SDK-Claim, X-Holosol-Arena, X-Holosol-Wares, X-Holosol-Top-EV, X-Holosol-Discovery',
+    )
+    res.setHeader('access-control-allow-methods', 'GET, POST, HEAD, OPTIONS')
     if (req.method === 'OPTIONS') { res.writeHead(204).end(); return }
     const url = new URL(req.url ?? '/', 'http://x')
     const q = url.searchParams
@@ -491,18 +498,37 @@ export function startApi(port: number) {
     try {
       if (await handleX402Catalog(req, res, url, body)) return
       if (await handleDynamicX402NodeHttp(req, res, url, body, x402DynamicDeps)) return
-      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/x402/games') {
-        const payload = getCachedGamesCatalog()
-        res.writeHead(200, {
+      if (url.pathname === '/api/x402/games') {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          const payload = getCachedGamesCatalog()
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+            'access-control-allow-origin': '*',
+            ...getWaresHeaders(),
+          }).end(req.method === 'HEAD' ? '' : JSON.stringify(payload))
+          return
+        }
+        res.writeHead(405, {
           'content-type': 'application/json; charset=utf-8',
+          allow: 'GET, HEAD, OPTIONS',
           'cache-control': 'no-store',
           'access-control-allow-origin': '*',
           ...getWaresHeaders(),
-        }).end(req.method === 'HEAD' ? '' : JSON.stringify(payload))
+        }).end(JSON.stringify({
+          error: 'Method not allowed; use GET /api/x402/games for the free holosol.game.v1 catalog, or POST /api/x402/game/{copy-lp,fee-sniper,kelly-lp}.',
+          catalog: '/api/x402/games',
+          endpoints: ['/api/x402/game/copy-lp', '/api/x402/game/fee-sniper', '/api/x402/game/kelly-lp'],
+        }))
         return
       }
-      if (req.method === 'GET' && url.pathname === '/api/x402/stats') {
-        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({
+      if (url.pathname === '/api/x402/stats') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { 'content-type': 'application/json; charset=utf-8', allow: 'GET, HEAD, OPTIONS', 'cache-control': 'no-store', ...getWaresHeaders() })
+            .end(JSON.stringify({ error: 'Method not allowed; use GET /api/x402/stats.' }))
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...getWaresHeaders() }).end(req.method === 'HEAD' ? '' : JSON.stringify({
           ...x402Router.paywall.getStats(),
           staticEndpoints: FTL_X402_ENDPOINTS.length,
           discoveredEndpoints: x402Spawner.listRecords().length,

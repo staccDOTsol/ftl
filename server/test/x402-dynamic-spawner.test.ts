@@ -546,8 +546,9 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
       assert.ok(Buffer.byteLength(header, 'utf8') <= PAYMENT_REQUIRED_HEADER_MAX_BYTES)
       const decoded = JSON.parse(Buffer.from(header, 'base64').toString('utf8'))
       assert.equal(decoded.x402Version, 2)
-      assert.equal(decoded.accepts.length, 3)
+      assert.equal(decoded.accepts.length, 4)
       assert.equal(decoded.accepts[0].extra.gasCostSol, 0)
+      assert.equal(decoded.accepts[3].network, 'eip155:8453')
     }
 
     // 6d. Paid POST -> HTTP 200 with PAYMENT-RESPONSE + valid V0 txBase64 + holosolRpcHandled: true

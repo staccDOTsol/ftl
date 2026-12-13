@@ -15,6 +15,9 @@
 import crypto from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  BASE_MAINNET_CAIP2,
+  BASE_USDC_ADDRESS,
+  FTL_PAY_TO_EVM,
   FTL_PAY_TO_OWNER,
   FTL_PAY_TO_USDC_ATA,
   FTL_PUBLIC_ORIGIN,
@@ -194,7 +197,7 @@ export function buildAcceptsRails(
   facilitators: readonly FacilitatorConfig[] = PINNED_FACILITATORS,
 ): X402PaymentRequirements[] {
   const amount = String(priceUsdcMicro)
-  return facilitators.map((fac) => ({
+  const solanaRails: X402PaymentRequirements[] = facilitators.map((fac) => ({
     scheme: 'exact',
     network: SOLANA_MAINNET_CAIP2,
     amount,
@@ -212,6 +215,27 @@ export function buildAcceptsRails(
       gasCostSol: 0,
     },
   }))
+  const evmFacilitator = facilitators.find((f) => f.id === 'payai') ?? facilitators[0]
+  if (evmFacilitator) {
+    solanaRails.push({
+      scheme: 'exact',
+      network: BASE_MAINNET_CAIP2,
+      amount,
+      asset: BASE_USDC_ADDRESS,
+      payTo: FTL_PAY_TO_EVM,
+      maxTimeoutSeconds: 60,
+      extra: {
+        name: 'USD Coin',
+        version: '2',
+        facilitator: evmFacilitator.url,
+        facilitatorName: evmFacilitator.name,
+        symbol: 'USDC',
+        decimals: 6,
+        gasless: true,
+      },
+    })
+  }
+  return solanaRails
 }
 
 function buildBazaarExtension(
@@ -291,7 +315,7 @@ export function buildPaymentRequiredChallenge(
     description: spec.summary,
     mimeType: 'application/json',
     serviceName: 'FTL x402 Solana DeFi API',
-    tags: spec.tags.slice(0, 8),
+    tags: spec.tags.slice(0, 5),
   }
   const errorText =
     options.error ??
@@ -579,6 +603,8 @@ export function parsePaymentSignatureHeader(
       paymentPayload: X402PaymentPayload
       facilitator: FacilitatorConfig
       amount: string
+      network: typeof SOLANA_MAINNET_CAIP2 | typeof BASE_MAINNET_CAIP2
+      asset: typeof SOLANA_USDC_MINT | typeof BASE_USDC_ADDRESS
     }
   | { ok: false; reason: string } {
   const trimmed = rawHeader.trim()
@@ -614,10 +640,6 @@ export function parsePaymentSignatureHeader(
   if (!isPlainObject(parsed.payload)) {
     return { ok: false, reason: 'missing_payment_payload' }
   }
-  const tx = parsed.payload.transaction
-  if (typeof tx !== 'string' || tx.trim().length < 4) {
-    return { ok: false, reason: 'missing_solana_transaction' }
-  }
 
   const accepted = isPlainObject(parsed.accepted) ? parsed.accepted : undefined
   if (!accepted) {
@@ -626,14 +648,34 @@ export function parsePaymentSignatureHeader(
   if (accepted.scheme !== 'exact') {
     return { ok: false, reason: 'unsupported_scheme' }
   }
-  if (accepted.network !== SOLANA_MAINNET_CAIP2) {
+
+  const isBaseEvm = accepted.network === BASE_MAINNET_CAIP2
+  if (accepted.network !== SOLANA_MAINNET_CAIP2 && !isBaseEvm) {
     return { ok: false, reason: 'unsupported_network' }
   }
-  if (accepted.asset !== SOLANA_USDC_MINT) {
-    return { ok: false, reason: 'unsupported_asset' }
-  }
-  if (accepted.payTo !== FTL_PAY_TO_OWNER) {
-    return { ok: false, reason: 'invalid_pay_to' }
+
+  if (isBaseEvm) {
+    const sig = parsed.payload.signature
+    if (typeof sig !== 'string' || sig.trim().length < 10 || !isPlainObject(parsed.payload.authorization)) {
+      return { ok: false, reason: 'missing_evm_authorization' }
+    }
+    if (typeof accepted.asset !== 'string' || accepted.asset.toLowerCase() !== BASE_USDC_ADDRESS.toLowerCase()) {
+      return { ok: false, reason: 'unsupported_asset' }
+    }
+    if (typeof accepted.payTo !== 'string' || accepted.payTo.toLowerCase() !== FTL_PAY_TO_EVM.toLowerCase()) {
+      return { ok: false, reason: 'invalid_pay_to' }
+    }
+  } else {
+    const tx = parsed.payload.transaction
+    if (typeof tx !== 'string' || tx.trim().length < 4) {
+      return { ok: false, reason: 'missing_solana_transaction' }
+    }
+    if (accepted.asset !== SOLANA_USDC_MINT) {
+      return { ok: false, reason: 'unsupported_asset' }
+    }
+    if (accepted.payTo !== FTL_PAY_TO_OWNER) {
+      return { ok: false, reason: 'invalid_pay_to' }
+    }
   }
 
   const amountRaw = typeof accepted.amount === 'string' ? accepted.amount.trim() : ''
@@ -650,14 +692,31 @@ export function parsePaymentSignatureHeader(
     return { ok: false, reason: 'insufficient_payment_amount' }
   }
 
-  const resolved = resolvePinnedFacilitator(accepted, facilitators)
-  if (!resolved.ok) return resolved
+  let facilitator: FacilitatorConfig
+  if (isBaseEvm) {
+    const resolved = resolvePinnedFacilitator(accepted, facilitators)
+    if (resolved.ok) {
+      facilitator = resolved.facilitator
+    } else if (resolved.reason === 'missing_facilitator_pin') {
+      const defaultEvm = facilitators.find((f) => f.id === 'payai') ?? facilitators[0]
+      if (!defaultEvm) return { ok: false, reason: 'unpinned_facilitator' }
+      facilitator = defaultEvm
+    } else {
+      return resolved
+    }
+  } else {
+    const resolved = resolvePinnedFacilitator(accepted, facilitators)
+    if (!resolved.ok) return resolved
+    facilitator = resolved.facilitator
+  }
 
   return {
     ok: true,
     paymentPayload: parsed as unknown as X402PaymentPayload,
-    facilitator: resolved.facilitator,
+    facilitator,
     amount: amountBig.toString(),
+    network: isBaseEvm ? BASE_MAINNET_CAIP2 : SOLANA_MAINNET_CAIP2,
+    asset: isBaseEvm ? BASE_USDC_ADDRESS : SOLANA_USDC_MINT,
   }
 }
 
@@ -673,24 +732,43 @@ export function buildFacilitatorEnvelope(
     description: spec.summary,
     mimeType: 'application/json',
   }
-  const canonicalAccepted: X402PaymentRequirements = {
-    scheme: 'exact',
-    network: SOLANA_MAINNET_CAIP2,
-    amount,
-    asset: SOLANA_USDC_MINT,
-    payTo: FTL_PAY_TO_OWNER,
-    maxTimeoutSeconds: 60,
-    extra: {
-      feePayer: facilitator.feePayer,
-      facilitator: facilitator.url,
-      facilitatorName: facilitator.name,
-      payToAta: FTL_PAY_TO_USDC_ATA,
-      symbol: 'USDC',
-      decimals: 6,
-      gasless: true,
-      gasCostSol: 0,
-    },
-  }
+  const isBaseEvm = paymentPayload.accepted?.network === BASE_MAINNET_CAIP2
+  const canonicalAccepted: X402PaymentRequirements = isBaseEvm
+    ? {
+        scheme: 'exact',
+        network: BASE_MAINNET_CAIP2,
+        amount,
+        asset: BASE_USDC_ADDRESS,
+        payTo: FTL_PAY_TO_EVM,
+        maxTimeoutSeconds: 60,
+        extra: {
+          name: 'USD Coin',
+          version: '2',
+          facilitator: facilitator.url,
+          facilitatorName: facilitator.name,
+          symbol: 'USDC',
+          decimals: 6,
+          gasless: true,
+        },
+      }
+    : {
+        scheme: 'exact',
+        network: SOLANA_MAINNET_CAIP2,
+        amount,
+        asset: SOLANA_USDC_MINT,
+        payTo: FTL_PAY_TO_OWNER,
+        maxTimeoutSeconds: 60,
+        extra: {
+          feePayer: facilitator.feePayer,
+          facilitator: facilitator.url,
+          facilitatorName: facilitator.name,
+          payToAta: FTL_PAY_TO_USDC_ATA,
+          symbol: 'USDC',
+          decimals: 6,
+          gasless: true,
+          gasCostSol: 0,
+        },
+      }
   return {
     x402Version: 2,
     paymentPayload: {
@@ -1482,9 +1560,9 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
       )
     }
 
-    const { facilitator, paymentPayload, amount } = parsedPayment
+    const { facilitator, paymentPayload, amount, network, asset } = parsedPayment
     const facStats = stats.byFacilitator[facilitator.id]
-    const payloadHash = sha256Hex(paymentPayload.payload.transaction)
+    const payloadHash = sha256Hex(paymentPayload.payload.transaction ?? JSON.stringify(paymentPayload.payload))
 
     if (settledReplaySet.has(payloadHash) || inFlightPayloadSet.has(payloadHash)) {
       stats.verifyFailed += 1
@@ -1558,8 +1636,8 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
         facilitator: facilitator.id,
         facilitatorName: facilitator.name,
         facilitatorUrl: facilitator.url,
-        network: SOLANA_MAINNET_CAIP2,
-        asset: SOLANA_USDC_MINT,
+        network,
+        asset,
         amount,
         transaction: preSettled?.transaction,
         settledAt: new Date(now()).toISOString(),
@@ -1602,12 +1680,12 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
       const paymentResponse: X402PaymentResponse = {
         success: true,
         transaction: finalSettle.transaction!,
-        network: finalSettle.network ?? SOLANA_MAINNET_CAIP2,
+        network: finalSettle.network ?? network,
         payer: finalSettle.payer ?? verifyRes.payer,
         facilitator: facilitator.id,
         facilitatorUrl: facilitator.url,
         amount,
-        asset: SOLANA_USDC_MINT,
+        asset,
       }
       const paymentResponseHeader = Buffer.from(JSON.stringify(paymentResponse), 'utf8').toString('base64')
 
