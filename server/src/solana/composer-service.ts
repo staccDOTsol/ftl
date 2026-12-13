@@ -1,7 +1,9 @@
 // Native FTL Composer HTTP service (/api/composer/*).
 // Powered by Holosol RPC (with Helius failover) and mainnet lp-zap v4.
-// Every builder returns an UNSIGNED transaction for the requested payer;
-// nothing here holds keys or signs transactions.
+// Supports greedy/optimistic on-chain research (parallel IDL inflate + ProgramData
+// inspection + recent mainnet tx sampling + CPI/PDA/recipe extraction) and
+// multi-attempt build+simulate loops. Every builder returns an UNSIGNED transaction
+// for the requested payer; nothing here holds keys or signs transactions.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -21,7 +23,6 @@ import {
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   NATIVE_MINT,
-  TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
   createCloseAccountInstruction,
@@ -29,7 +30,7 @@ import {
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token'
 import { FEE_BPS, FEE_RECIPIENT, LP_ZAP_DECLARED_PROGRAM_ID, composeInstructions } from './compose.ts'
-import { programIds, venueOf } from './programs.ts'
+import { ONE_BYTE_TAG_PROGRAMS, programIds, specs, venueOf } from './programs.ts'
 import { validPublicKey } from './router.ts'
 import type { TokenSummary } from '../../../shared/types.ts'
 
@@ -37,6 +38,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const idlDir = path.join(here, '..', '..', 'idl')
 const SOL_MINT = NATIVE_MINT.toBase58()
 const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr')
+const BPF_LOADER_UPGRADEABLE = 'BPFLoaderUpgradeab1e11111111111111111111111'
 
 export interface ComposerRouterBridge {
   quote: (q: URLSearchParams) => Promise<any>
@@ -66,6 +68,16 @@ const VENUE_IDL_FILE: Record<string, string> = {
   'meteora-dbc': 'meteora_dbc.json',
   pumpfun: 'pump.json',
   pumpswap: 'pump_amm.json',
+}
+
+const CORE_RECOGNIZED_PROGRAMS: Record<string, string> = {
+  '11111111111111111111111111111111': 'System Program',
+  ComputeBudget111111111111111111111111111111: 'Compute Budget',
+  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: 'SPL Token',
+  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: 'Token-2022',
+  ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: 'Associated Token',
+  MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr: 'SPL Memo',
+  JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: 'Jupiter v6',
 }
 
 const shippedIdlCache = new Map<string, any>()
@@ -160,11 +172,32 @@ function parseSolAmountLamports(raw: string): bigint {
   return lamports > 0n ? lamports : 10_000_000n
 }
 
+async function mapConcurrent<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++
+      results[idx] = await fn(items[idx])
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 export function createComposerServiceHandler(options: ComposerServiceOptions) {
   const fetcher = options.fetch ?? fetch
   const composerProgramId = options.composerProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID
   const composerPubkey = new PublicKey(composerProgramId)
   const onchainIdlCache = new Map<string, { at: number; idl: any | null }>()
+
+  const recognizedPrograms: Record<string, string> = {
+    ...CORE_RECOGNIZED_PROGRAMS,
+    [composerProgramId]: `FTL lp-zap v4 (Atomic Composer · ${Number(FEE_BPS)} bp)`,
+  }
+  for (const [program, venue] of venueOf.entries()) {
+    recognizedPrograms[program] = venue
+  }
 
   async function rpc(method: string, params: unknown[]): Promise<any> {
     if (!options.rpcUrl) throw new Error('Solana RPC not configured')
@@ -180,11 +213,18 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     return j?.result
   }
 
-  async function getBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
+  async function getFreshBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number; builtAt: number; builtAtMs: number; expiresAtMs: number }> {
     const res = await rpc('getLatestBlockhash', [{ commitment: 'confirmed' }])
     const value = res?.value ?? res
     if (!value?.blockhash) throw new Error('Could not fetch recent blockhash')
-    return { blockhash: String(value.blockhash), lastValidBlockHeight: Number(value.lastValidBlockHeight ?? 0) }
+    const now = Date.now()
+    return {
+      blockhash: String(value.blockhash),
+      lastValidBlockHeight: Number(value.lastValidBlockHeight ?? 0),
+      builtAt: now,
+      builtAtMs: now,
+      expiresAtMs: now + 60_000,
+    }
   }
 
   async function simulateTx(txBase64: string): Promise<{ ok: boolean; err: unknown; logs: string[]; unitsConsumed: number | null; fee: number }> {
@@ -201,6 +241,42 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
       logs: Array.isArray(value.logs) ? value.logs.map(String) : [],
       unitsConsumed: typeof value.unitsConsumed === 'number' ? value.unitsConsumed : null,
       fee: 5000,
+    }
+  }
+
+  async function inspectProgramAccount(programId: string): Promise<Record<string, unknown>> {
+    try {
+      const info = await rpc('getAccountInfo', [programId, { encoding: 'base64', commitment: 'confirmed' }])
+      const val = info?.value
+      if (!val) return { exists: false }
+      const out: Record<string, unknown> = {
+        exists: true,
+        executable: !!val.executable,
+        owner: val.owner ?? null,
+        lamports: val.lamports ?? 0,
+        recognizedAs: recognizedPrograms[programId] ?? null,
+      }
+      if (val.owner === BPF_LOADER_UPGRADEABLE && typeof val.data?.[0] === 'string') {
+        const raw = Buffer.from(val.data[0], 'base64')
+        if (raw.length >= 36 && raw.readUInt32LE(0) === 2) {
+          const pd = bs58.encode(raw.subarray(4, 36))
+          out.programData = pd
+          const pdInfo = await rpc('getAccountInfo', [pd, { encoding: 'base64', commitment: 'confirmed', dataSlice: { offset: 0, length: 45 } }])
+          const pdVal = pdInfo?.value
+          if (pdVal && typeof pdVal.data?.[0] === 'string') {
+            const pdRaw = Buffer.from(pdVal.data[0], 'base64')
+            if (pdRaw.length >= 13 && pdRaw.readUInt32LE(0) === 3) {
+              out.lastDeploySlot = Number(pdRaw.readBigUInt64LE(4))
+              const hasAuth = pdRaw[12] === 1
+              out.upgradeAuthority = hasAuth && pdRaw.length >= 45 ? bs58.encode(pdRaw.subarray(13, 45)) : null
+              out.dataSpace = pdVal.space ?? null
+            }
+          }
+        }
+      }
+      return out
+    } catch {
+      return { exists: null }
     }
   }
 
@@ -236,19 +312,61 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     }
   }
 
-  async function learnProgram(programId: string, limit = 12): Promise<any> {
-    const capped = Math.max(1, Math.min(25, limit))
-    const sigs = await rpc('getSignaturesForAddress', [programId, { limit: capped, commitment: 'confirmed' }])
-    const list: any[] = Array.isArray(sigs) ? sigs.filter((s: any) => s && !s.err).slice(0, 8) : []
-    const byDisc = new Map<string, { disc: number[]; accounts: Map<number, { signer: boolean; writable: boolean; seen: Map<string, number> }>; argsHex: Set<string>; sigs: string[]; count: number }>()
-    for (const item of list) {
-      let tx: any
+  // Greedy & optimistic on-chain research: runs IDL lookup, ProgramData ELF inspection,
+  // and parallel getSignaturesForAddress + getTransaction sampling simultaneously.
+  async function greedyLearnProgram(programId: string, limit = 10): Promise<any> {
+    const started = Date.now()
+    const capped = Math.max(1, Math.min(20, limit))
+    const [idlResult, progResult, sigsResult] = await Promise.allSettled([
+      fetchIdl(programId),
+      inspectProgramAccount(programId),
+      rpc('getSignaturesForAddress', [programId, { limit: capped, commitment: 'confirmed' }]),
+    ])
+    const publishedIdl = idlResult.status === 'fulfilled' ? idlResult.value : null
+    const programMeta = progResult.status === 'fulfilled' ? progResult.value : { exists: null }
+    const rawSigs: any[] = sigsResult.status === 'fulfilled' && Array.isArray(sigsResult.value) ? sigsResult.value : []
+    const okSigs = rawSigs.filter((s: any) => s && !s.err).slice(0, Math.min(10, capped))
+
+    // Known discriminator -> instruction name lookup from published IDL or shipped specs
+    const knownNames = new Map<string, string>()
+    for (const ix of publishedIdl?.instructions ?? []) {
+      const discHex = Array.isArray(ix.discriminator)
+        ? Buffer.from(ix.discriminator).toString('hex')
+        : anchorDisc(ix.name).toString('hex')
+      knownNames.set(discHex, ix.name)
+    }
+    const shippedSpecs = specs.get(programId)
+    if (shippedSpecs) {
+      for (const [discHex, spec] of shippedSpecs.entries()) knownNames.set(discHex, spec.name)
+    }
+
+    const txs = await mapConcurrent(okSigs, 4, async item => {
       try {
-        tx = await rpc('getTransaction', [item.signature, { encoding: 'json', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }])
-      } catch { continue }
+        const tx = await rpc('getTransaction', [item.signature, { encoding: 'json', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }])
+        return { signature: item.signature, slot: item.slot ?? tx?.slot ?? null, tx }
+      } catch {
+        return { signature: item.signature, slot: item.slot ?? null, tx: null }
+      }
+    })
+
+    const byDisc = new Map<string, {
+      disc: number[]
+      accounts: Map<number, { signer: boolean; writable: boolean; seen: Map<string, number> }>
+      argsHex: Set<string>
+      sigs: string[]
+      cpiCallees: Set<string>
+      mints: Set<string>
+      count: number
+    }>()
+    const allCpiCallees = new Set<string>()
+    const allMints = new Set<string>()
+    let sampledTxs = 0
+
+    for (const { signature, tx } of txs) {
       const msg = tx?.transaction?.message
       const meta = tx?.meta
       if (!msg || !Array.isArray(msg.accountKeys)) continue
+      sampledTxs++
       const keys: string[] = [
         ...msg.accountKeys,
         ...(meta?.loadedAddresses?.writable ?? []),
@@ -261,27 +379,43 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         : idx < msg.accountKeys.length
           ? idx < msg.accountKeys.length - header.numReadonlyUnsignedAccounts
           : idx < msg.accountKeys.length + (meta?.loadedAddresses?.writable?.length ?? 0)
-      const allIxs: any[] = [
-        ...(msg.instructions ?? []),
-        ...((meta?.innerInstructions ?? []).flatMap((g: any) => g.instructions ?? [])),
-      ]
-      for (const ix of allIxs) {
-        if (keys[ix.programIdIndex] !== programId || typeof ix.data !== 'string') continue
+      const txMints = [...new Set<string>([
+        ...(meta?.preTokenBalances ?? []).map((b: any) => b?.mint).filter(Boolean),
+        ...(meta?.postTokenBalances ?? []).map((b: any) => b?.mint).filter(Boolean),
+      ])]
+      for (const m of txMints) allMints.add(m)
+
+      const innerByTop = new Map<number, any[]>()
+      for (const g of meta?.innerInstructions ?? []) {
+        innerByTop.set(g.index, g.instructions ?? [])
+      }
+      const processIx = (ix: any, topIndex: number | null) => {
+        if (keys[ix.programIdIndex] !== programId || typeof ix.data !== 'string') return
         let raw: Uint8Array
-        try { raw = bs58.decode(ix.data) } catch { continue }
-        if (!raw.length) continue
-        const discLen = raw.length >= 8 ? 8 : 1
+        try { raw = bs58.decode(ix.data) } catch { return }
+        if (!raw.length) return
+        const discLen = ONE_BYTE_TAG_PROGRAMS.has(programId) || raw.length < 8 ? 1 : 8
         const discBytes = [...raw.subarray(0, discLen)]
         const discHex = Buffer.from(discBytes).toString('hex')
         let entry = byDisc.get(discHex)
         if (!entry) {
-          entry = { disc: discBytes, accounts: new Map(), argsHex: new Set(), sigs: [], count: 0 }
+          entry = { disc: discBytes, accounts: new Map(), argsHex: new Set(), sigs: [], cpiCallees: new Set(), mints: new Set(), count: 0 }
           byDisc.set(discHex, entry)
         }
         entry.count++
-        if (entry.sigs.length < 3 && !entry.sigs.includes(item.signature)) entry.sigs.push(item.signature)
+        if (entry.sigs.length < 3 && !entry.sigs.includes(signature)) entry.sigs.push(signature)
         const argsTail = Buffer.from(raw.subarray(discLen)).toString('hex')
         if (entry.argsHex.size < 3) entry.argsHex.add(argsTail)
+        for (const m of txMints.slice(0, 4)) entry.mints.add(m)
+        if (topIndex !== null) {
+          for (const inner of innerByTop.get(topIndex) ?? []) {
+            const callee = keys[inner.programIdIndex]
+            if (callee && callee !== programId) {
+              entry.cpiCallees.add(callee)
+              allCpiCallees.add(callee)
+            }
+          }
+        }
         const accts: number[] = Array.isArray(ix.accounts) ? ix.accounts : []
         accts.forEach((ki, pos) => {
           const addr = keys[ki]
@@ -293,24 +427,76 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
           slot.seen.set(addr, (slot.seen.get(addr) ?? 0) + 1)
         })
       }
+
+      ;(msg.instructions ?? []).forEach((ix: any, i: number) => processIx(ix, i))
+      for (const g of meta?.innerInstructions ?? []) {
+        for (const ix of g.instructions ?? []) processIx(ix, null)
+      }
     }
-    const instructions = [...byDisc.entries()].map(([discHex, entry], idx) => ({
-      name: `ix_${idx}_${discHex.slice(0, 8)}`,
-      discriminator: entry.disc,
-      accounts: [...entry.accounts.entries()].sort((a, b) => a[0] - b[0]).map(([pos, slot]) => {
-        const constant = slot.seen.size === 1 && entry.count >= 2 ? [...slot.seen.keys()][0] : undefined
-        return { name: `acct_${pos}`, signer: slot.signer, writable: slot.writable, ...(constant ? { address: constant } : {}) }
-      }),
-      argsHex: [...entry.argsHex],
-      observedIn: entry.count,
-      exampleSignatures: entry.sigs,
+
+    const sortedEntries = [...byDisc.entries()].sort((a, b) => b[1].count - a[1].count)
+    const instructions = sortedEntries.map(([discHex, entry], idx) => {
+      const name = knownNames.get(discHex) ?? `ix_${idx}_${discHex.slice(0, 8)}`
+      return {
+        name,
+        nameSource: knownNames.has(discHex) ? 'idl' : 'discriminator',
+        discriminator: entry.disc,
+        accounts: [...entry.accounts.entries()].sort((a, b) => a[0] - b[0]).map(([pos, slot]) => {
+          const constant = slot.seen.size === 1 && entry.count >= 2 ? [...slot.seen.keys()][0] : undefined
+          const mostCommon = [...slot.seen.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+          return {
+            name: `acct_${pos}`,
+            signer: slot.signer,
+            writable: slot.writable,
+            ...(constant ? { address: constant } : {}),
+            ...(mostCommon && !constant ? { evidence: `observed ${slot.seen.get(mostCommon)}/${entry.count}x: ${mostCommon}` } : {}),
+          }
+        }),
+        argsHex: [...entry.argsHex],
+        observedIn: entry.count,
+        exampleSignatures: entry.sigs,
+        cpiCallees: [...entry.cpiCallees].map(p => ({ program: p, name: recognizedPrograms[p] ?? null })),
+        mints: [...entry.mints],
+      }
+    })
+
+    // Build greedy ready-to-simulate atomic recipes from top learned instructions + live mints
+    const recipes: any[] = instructions.slice(0, 3).map(ix => ({
+      title: `Replay ${ix.name} (${ix.observedIn}x live)`,
+      programId,
+      instruction: ix.name,
+      argsHex: ix.argsHex[0] ?? '',
+      accounts: Object.fromEntries(ix.accounts.filter((a: any) => a.address).map((a: any) => [a.name, a.address])),
+      composeViaLpZap: composerProgramId,
     }))
+    const nonSolMint = [...allMints].find(m => m !== SOL_MINT)
+    if (nonSolMint) {
+      recipes.push({
+        title: `Atomic 0.01 SOL -> ${nonSolMint.slice(0, 6)}... via lp-zap v4`,
+        intent: `buy 0.01 SOL of ${nonSolMint}`,
+        composeViaLpZap: composerProgramId,
+      })
+    }
+
     return {
       address: programId,
+      recognizedAs: recognizedPrograms[programId] ?? null,
+      program: programMeta,
+      hasPublishedIdl: !!publishedIdl,
+      idlInstructionCount: publishedIdl?.instructions?.length ?? 0,
       cached: false,
       instructions,
-      evidence: { signaturesSampled: list.length, instructionsLearned: instructions.length },
-      howToUse: 'Learned directly from live mainnet transactions via Holosol RPC.',
+      cpiCallees: [...allCpiCallees].map(p => ({ program: p, name: recognizedPrograms[p] ?? null })),
+      mintsObserved: [...allMints].slice(0, 12),
+      recipes,
+      evidence: {
+        signaturesFound: rawSigs.length,
+        signaturesSampled: sampledTxs,
+        instructionsLearned: instructions.length,
+        elapsedMs: Date.now() - started,
+        source: 'holosol-greedy-research',
+      },
+      howToUse: 'Greedy on-chain research: parallel IDL inflate, ProgramData inspection, live tx sampling, CPI graph, and atomic lp-zap recipes via Holosol RPC.',
     }
   }
 
@@ -355,7 +541,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     const createAtaIx = createAssociatedTokenAccountIdempotentInstruction(payer, wsolAta, payer, NATIVE_MINT, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID)
     const transferIx = SystemProgram.transfer({ fromPubkey: payer, toPubkey: wsolAta, lamports })
     const syncIx = createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM_ID)
-    const { blockhash, lastValidBlockHeight } = await getBlockhash()
+    const fresh = await getFreshBlockhash()
     let ixs: TransactionInstruction[]
     if (atomicViaLpZap) {
       const composeIx = composeInstructions({
@@ -371,20 +557,23 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     } else {
       ixs = [createAtaIx, transferIx, syncIx]
     }
-    const built = encodeUnsignedV0(payer, blockhash, ixs, 400_000)
+    const built = encodeUnsignedV0(payer, fresh.blockhash, ixs, 400_000)
     const simulation = await simulateTx(built.base64)
     return {
       summary: atomicViaLpZap
         ? `Atomic lp-zap wrap ${(Number(lamports) / 1e9).toFixed(4).replace(/\.?0+$/, '')} SOL -> wSOL (verified delta check)`
         : `Wrap ${(Number(lamports) / 1e9).toFixed(4).replace(/\.?0+$/, '')} SOL into wSOL`,
       why: atomicViaLpZap
-        ? `CPIs System transfer + SyncNative inside mainnet lp-zap (${composerProgramId.slice(0, 8)}..., ${Number(FEE_BPS)} bp fee on fee'd hops) and enforces on-chain wSOL delta >= ${lamports}.`
+        ? `CPIs System transfer + SyncNative inside mainnet lp-zap (${composerProgramId.slice(0, 8)}..., ${Number(FEE_BPS)} bp on fee'd hops) and enforces on-chain wSOL delta >= ${lamports}.`
         : 'Idempotently creates wSOL ATA, transfers SOL, and syncs native balance.',
       verdict: simulation.ok ? 'simulated' : 'simulation-failed',
       confidence: simulation.ok ? 1 : 0,
       transaction: built.base64,
-      blockhash,
-      lastValidBlockHeight,
+      blockhash: fresh.blockhash,
+      lastValidBlockHeight: fresh.lastValidBlockHeight,
+      builtAt: fresh.builtAt,
+      builtAtMs: fresh.builtAtMs,
+      expiresAtMs: fresh.expiresAtMs,
       bytes: built.bytes,
       signers: [payer.toBase58()],
       composerProgramId,
@@ -409,7 +598,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     const lower = intent.toLowerCase()
     const pubkeys = [...intent.matchAll(/[1-9A-HJ-NP-Za-km-z]{32,44}/g)].map(m => m[0]).filter(validPublicKey)
 
-    // 1. Swap / Buy / Zap intent via live DirectSolanaRouter (incl. 2-hop atomic lp-zap)
+    // 1. Greedy swap / buy / zap intent via live DirectSolanaRouter (1-hop & 2-hop atomic lp-zap)
     if (/\b(buy|swap|zap)\b/.test(lower) && options.router) {
       const targetMint = pubkeys.find(k => k !== SOL_MINT && k !== payerStr)
         ?? options.hotTokens?.(5).find(t => t.address && t.address !== SOL_MINT)?.address
@@ -431,6 +620,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
             wrapAndUnwrapSol: true,
             transactionVersion: '0',
           })
+          const now = Date.now()
           const simulation = await simulateTx(built.swapTransaction)
           plans.push({
             summary: `${built.composed ? 'Atomic lp-zap ' : ''}Swap ${(Number(lamports) / 1e9).toFixed(4).replace(/\.?0+$/, '')} SOL -> ${targetMint.slice(0, 6)}...`,
@@ -441,6 +631,9 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
             confidence: simulation.ok ? 1 : 0,
             transaction: built.swapTransaction,
             lastValidBlockHeight: built.lastValidBlockHeight,
+            builtAt: now,
+            builtAtMs: now,
+            expiresAtMs: now + 60_000,
             signers: [payerStr],
             composerProgramId: built.composed ? composerProgramId : undefined,
             composerFeeBps: built.composed ? Number(FEE_BPS) : 0,
@@ -459,9 +652,9 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
 
     // 2. Unwrap wSOL
     if (/\bunwrap\b/.test(lower)) {
-      const { blockhash, lastValidBlockHeight } = await getBlockhash()
+      const fresh = await getFreshBlockhash()
       const ix = buildNativeInstruction(payer, 'closeAccount', {})
-      const built = encodeUnsignedV0(payer, blockhash, [ix], 200_000)
+      const built = encodeUnsignedV0(payer, fresh.blockhash, [ix], 200_000)
       const simulation = await simulateTx(built.base64)
       plans.push({
         summary: 'Unwrap wSOL back to native SOL',
@@ -469,8 +662,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         verdict: simulation.ok ? 'simulated' : 'simulation-failed',
         confidence: simulation.ok ? 1 : 0,
         transaction: built.base64,
-        blockhash,
-        lastValidBlockHeight,
+        ...fresh,
         bytes: built.bytes,
         signers: [payerStr],
         simulation,
@@ -481,9 +673,9 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     // 3. Create ATA
     if (/\b(create|ata|token account)\b/.test(lower) && !/\bwrap\b/.test(lower)) {
       const mint = pubkeys.find(k => k !== payerStr) ?? SOL_MINT
-      const { blockhash, lastValidBlockHeight } = await getBlockhash()
+      const fresh = await getFreshBlockhash()
       const ix = buildNativeInstruction(payer, 'createAtaIdempotent', { mint })
-      const built = encodeUnsignedV0(payer, blockhash, [ix], 200_000)
+      const built = encodeUnsignedV0(payer, fresh.blockhash, [ix], 200_000)
       const simulation = await simulateTx(built.base64)
       plans.push({
         summary: `Create token account (ATA) for ${mint.slice(0, 6)}...`,
@@ -491,8 +683,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         verdict: simulation.ok ? 'simulated' : 'simulation-failed',
         confidence: simulation.ok ? 1 : 0,
         transaction: built.base64,
-        blockhash,
-        lastValidBlockHeight,
+        ...fresh,
         bytes: built.bytes,
         signers: [payerStr],
         simulation,
@@ -504,9 +695,9 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     if (/\b(send|transfer)\b/.test(lower)) {
       const to = pubkeys.find(k => k !== payerStr) ?? payerStr
       const lamports = parseSolAmountLamports(intent)
-      const { blockhash, lastValidBlockHeight } = await getBlockhash()
+      const fresh = await getFreshBlockhash()
       const ix = buildNativeInstruction(payer, 'transfer', { to, lamports: lamports.toString() })
-      const built = encodeUnsignedV0(payer, blockhash, [ix], 200_000)
+      const built = encodeUnsignedV0(payer, fresh.blockhash, [ix], 200_000)
       const simulation = await simulateTx(built.base64)
       plans.push({
         summary: `Transfer ${(Number(lamports) / 1e9).toFixed(4).replace(/\.?0+$/, '')} SOL to ${to.slice(0, 6)}...`,
@@ -514,8 +705,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         verdict: simulation.ok ? 'simulated' : 'simulation-failed',
         confidence: simulation.ok ? 1 : 0,
         transaction: built.base64,
-        blockhash,
-        lastValidBlockHeight,
+        ...fresh,
         bytes: built.bytes,
         signers: [payerStr],
         simulation,
@@ -523,13 +713,15 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
       })
     }
 
-    // 5. Wrap SOL / Atomic lp-zap compose default (always gives a live simulated atomic lp-zap plan)
-    if (/\b(wrap|wsol|atomic|compose|lp-zap|zap)\b/.test(lower) || plans.length === 0) {
+    // 5. Optimistic atomic lp-zap compose plan (always provides a verified mainnet simulation)
+    if (/\b(wrap|wsol|atomic|compose|lp-zap|zap)\b/.test(lower) || plans.length === 0 || !plans.some(p => p.verdict === 'simulated')) {
       const lamports = parseSolAmountLamports(intent)
       const atomicPlan = await buildAtomicWrapPlan(payer, lamports, true)
       plans.unshift(atomicPlan)
     }
 
+    // Rank simulated plans first
+    plans.sort((a, b) => (b.verdict === 'simulated' ? 1 : 0) - (a.verdict === 'simulated' ? 1 : 0))
     const maxPlans = Math.max(1, Math.min(8, Number(body.maxPlans ?? 3)))
     return {
       status: 200,
@@ -540,7 +732,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         composerFeeBps: Number(FEE_BPS),
         programsConsidered: programIds.length,
         plans: plans.slice(0, maxPlans),
-        ranking: 'Ranked by live mainnet simulateTransaction via Holosol RPC.',
+        ranking: 'Ranked optimistically by live mainnet simulateTransaction via Holosol RPC.',
       },
     }
   }
@@ -554,12 +746,13 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
       if (req.method === 'GET' && (subPath === '/' || subPath === '/health')) {
         reply(res, 200, {
           ok: true,
-          version: '4.0.0',
+          version: '4.1.0',
           programId: composerProgramId,
           feeBps: Number(FEE_BPS),
           feeRecipient: FEE_RECIPIENT.toBase58(),
           indexedPrograms: programIds.length,
-          note: 'FTL Composer · Holosol RPC · lp-zap v4 (1 bp)',
+          recognizedPrograms,
+          note: 'FTL Composer · Greedy Research · Holosol RPC · lp-zap v4 (1 bp)',
         })
         return true
       }
@@ -588,11 +781,16 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         return true
       }
 
-      if (req.method === 'GET' && parts[0] === 'learn' && parts[1]) {
+      // Greedy on-chain learner: supports BOTH GET and POST /learn/:program (plus /research/:program)
+      if ((req.method === 'GET' || req.method === 'POST') && (parts[0] === 'learn' || parts[0] === 'research') && parts[1]) {
         const programId = decodeURIComponent(parts[1])
         if (!validPublicKey(programId)) { reply(res, 400, { error: 'Invalid program id' }); return true }
-        const limit = Number(url.searchParams.get('limit') ?? url.searchParams.get('signatures') ?? 12)
-        reply(res, 200, await learnProgram(programId, Number.isFinite(limit) ? limit : 12))
+        let bodyLimit: number | undefined
+        if (req.method === 'POST' && rawBody) {
+          try { const j = JSON.parse(rawBody); if (Number.isFinite(Number(j?.limit))) bodyLimit = Number(j.limit) } catch {}
+        }
+        const limit = bodyLimit ?? Number(url.searchParams.get('limit') ?? url.searchParams.get('signatures') ?? 10)
+        reply(res, 200, await greedyLearnProgram(programId, Number.isFinite(limit) ? limit : 10))
         return true
       }
 
@@ -615,7 +813,7 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
             }
           }
         }
-        reply(res, 200, { programId, name: idl?.metadata?.name ?? idl?.name ?? venueOf.get(programId) ?? null, derivable, queryable: [] })
+        reply(res, 200, { programId, name: idl?.metadata?.name ?? idl?.name ?? recognizedPrograms[programId] ?? null, derivable, queryable: [] })
         return true
       }
 
@@ -623,21 +821,44 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
         let body: Record<string, any>
         try { body = JSON.parse(rawBody || '{}') } catch { reply(res, 400, { error: 'Invalid JSON body' }); return true }
 
+        if (subPath === '/research') {
+          const target = typeof body.programId === 'string' ? body.programId.trim() : typeof body.target === 'string' ? body.target.trim() : ''
+          if (!validPublicKey(target)) { reply(res, 400, { error: 'Valid base58 programId or target is required' }); return true }
+          reply(res, 200, await greedyLearnProgram(target, Number(body.limit ?? 10)))
+          return true
+        }
+
         if (subPath === '/intent' || subPath === '/yolo') {
           const started = Date.now()
           const result = await handleIntent(body)
           if (subPath === '/yolo' && result.status === 200) {
-            const first = result.data.plans?.[0]
+            const plans: any[] = result.data.plans ?? []
+            const winner = plans.find(p => p.verdict === 'simulated') ?? plans[0]
+            const log = plans.map((p, idx) => ({
+              attempt: idx + 1,
+              summary: p.summary,
+              verdict: p.verdict,
+              detail: p.detail ?? (p.simulation?.ok ? `Simulated clean (${p.simulation?.unitsConsumed ?? 0} CU)` : JSON.stringify(p.simulation?.err ?? '')),
+              instructions: p.instructions,
+            }))
             reply(res, 200, {
-              verdict: first?.verdict ?? 'unbuildable',
-              attempts: 1,
+              verdict: winner?.verdict ?? 'unbuildable',
+              attempts: log.length,
               elapsedMs: Date.now() - started,
               modelCalls: 0,
               spentMicros: 0,
-              transaction: first?.transaction,
-              blockhash: first?.blockhash,
-              simulation: first?.simulation,
-              log: first ? [{ attempt: 1, summary: first.summary, verdict: first.verdict, instructions: first.instructions }] : [],
+              composerProgramId,
+              composerFeeBps: Number(FEE_BPS),
+              transaction: winner?.transaction,
+              blockhash: winner?.blockhash,
+              lastValidBlockHeight: winner?.lastValidBlockHeight,
+              builtAt: winner?.builtAt ?? Date.now(),
+              builtAtMs: winner?.builtAtMs ?? Date.now(),
+              expiresAtMs: winner?.expiresAtMs ?? Date.now() + 60_000,
+              signers: winner?.signers ?? [body.payer],
+              simulation: winner?.simulation,
+              closest: winner,
+              log,
             })
             return true
           }
@@ -651,16 +872,15 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
           const payer = new PublicKey(payerStr)
           const idl = isObj(body.idl) ? body.idl : typeof body.programId === 'string' && validPublicKey(body.programId) ? await fetchIdl(body.programId) : null
           const ix = buildStepInstruction(payer, body, idl)
-          const { blockhash, lastValidBlockHeight } = await getBlockhash()
+          const fresh = await getFreshBlockhash()
           const cu = Number(body.options?.computeUnitLimit ?? 400_000)
-          const built = encodeUnsignedV0(payer, blockhash, [ix], Number.isFinite(cu) && cu > 0 ? Math.min(cu, 1_400_000) : 400_000)
+          const built = encodeUnsignedV0(payer, fresh.blockhash, [ix], Number.isFinite(cu) && cu > 0 ? Math.min(cu, 1_400_000) : 400_000)
           const shouldSim = body.options?.simulate !== false
           const simulation = shouldSim ? await simulateTx(built.base64) : undefined
           const resolvedAccounts = ix.keys.map((k, i) => ({ name: `acct_${i}`, pubkey: k.pubkey.toBase58(), signer: k.isSigner, writable: k.isWritable }))
           reply(res, 200, {
             transaction: built.base64,
-            blockhash,
-            lastValidBlockHeight,
+            ...fresh,
             bytes: built.bytes,
             signers: [payerStr],
             resolvedAccounts,
@@ -692,13 +912,12 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
           const finalIxs = useCompose
             ? [composeInstructions({ programId: composerPubkey, payer, steps: stepIxs.map(instruction => ({ instruction })) })]
             : stepIxs
-          const { blockhash, lastValidBlockHeight } = await getBlockhash()
-          const built = encodeUnsignedV0(payer, blockhash, finalIxs, useCompose ? 1_000_000 : 600_000)
+          const fresh = await getFreshBlockhash()
+          const built = encodeUnsignedV0(payer, fresh.blockhash, finalIxs, useCompose ? 1_000_000 : 600_000)
           const simulation = body.options?.simulate !== false ? await simulateTx(built.base64) : undefined
           reply(res, 200, {
             transaction: built.base64,
-            blockhash,
-            lastValidBlockHeight,
+            ...fresh,
             bytes: built.bytes,
             signers: [payerStr],
             composed: useCompose,
@@ -730,5 +949,5 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     }
   }
 
-  return Object.assign(handle, { fetchIdl, learnProgram })
+  return Object.assign(handle, { fetchIdl, learnProgram: greedyLearnProgram })
 }

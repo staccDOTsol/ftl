@@ -7,6 +7,7 @@ import { solanaRpcFetch } from './holosol-rpc.ts'
 import { ProgramIndex } from './program-index.ts'
 import { observePrograms, rpcDiscoveryTransaction } from './program-observation.ts'
 import { venueOf } from './programs.ts'
+import { LP_ZAP_DECLARED_PROGRAM_ID } from './compose.ts'
 
 fs.mkdirSync(config.dataDir, { recursive: true })
 const db = new DatabaseSync(path.join(config.dataDir, 'programs.db'))
@@ -19,6 +20,12 @@ for (const file of fs.readdirSync(directory).filter(name => name.endsWith('.json
     const address = idl.address ?? idl.metadata?.address
     if (address) index.seed(address, idl, venueOf.get(address) ?? idl.metadata?.name ?? idl.name ?? null)
   } catch {}
+}
+// Seed FTL mainnet lp-zap v4 composer + all 37 Solana LP DEX venues as recognized programs
+const lpZapId = config.lpZapProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID
+index.seed(lpZapId, { address: lpZapId, metadata: { name: 'ftl_lp_zap_v4' }, instructions: [{ name: 'compose', discriminator: [0], accounts: [], args: [] }] }, 'FTL lp-zap v4 (Atomic Composer · 1 bp)')
+for (const [address, venue] of venueOf.entries()) {
+  index.seed(address, { address, metadata: { name: venue }, instructions: [] }, venue)
 }
 index.refreshInterfaces()
 let observations: import('./program-observation.ts').ProgramObservation[] = []

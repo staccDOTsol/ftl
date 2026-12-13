@@ -146,6 +146,9 @@ export class ProgramIndex {
     const now = this.now(), body = JSON.stringify(idl), hash = createHash('sha256').update(body).digest('hex')
     this.sql(`INSERT OR IGNORE INTO programs(address,name,known,first_ts,last_ts,state,phase,state_ts,idl_source,idl_hash,instruction_count)
       VALUES(?,?,1,?,?,'known','Shipped interface',?,'shipped',?,?)`).run(address, name, now, now, now, hash, idl.instructions?.length ?? 0)
+    if (name) {
+      this.sql(`UPDATE programs SET name=COALESCE(name,?), known=1 WHERE address=? AND (name IS NULL OR known=0)`).run(name, address)
+    }
     this.sql(`INSERT OR IGNORE INTO program_idls(address,body,source,hash,learned_ts) VALUES(?,?,'shipped',?,?)`).run(address, body, hash, now)
   }
 
