@@ -9,6 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { redact } from '../config.ts'
 import { programIds as solanaProgramIds } from '../solana/programs.ts'
+import { formatWaresOneLiner, getDynamicWares, getWaresHeaders } from './wares.ts'
 
 export const FTL_ORIGIN = 'https://ftl.holosol.xyz'
 export const FTL_MIRROR_ORIGIN = 'https://ftl.lping.fun'
@@ -1926,7 +1927,8 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
                     payTo: a.payTo,
                     feePayer: a.extra.feePayer,
                   })),
-                  guidance: `Pay $${priceUsd} USDC via x402 v2 (0 SOL gas) or mint a universal Holosol session token at POST ${cfg.holosolOrigin}/x402/claim and pass X-Holosol-Session: <token>.`,
+                  guidance: `Pay $${priceUsd} USDC via x402 v2 (0 SOL gas) or mint a universal Holosol session token at POST ${cfg.holosolOrigin}/x402/claim and pass X-Holosol-Session: <token>. ${formatWaresOneLiner()}`,
+                  wares: getDynamicWares(),
                 }
                 sendJson(
                   res,
@@ -1940,7 +1942,7 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
                       structuredContent: compactQuote,
                     },
                   },
-                  { ...headers, 'cache-control': 'no-store' },
+                  { ...headers, ...getWaresHeaders(), 'cache-control': 'no-store' },
                 )
                 return true
               }
@@ -1961,7 +1963,7 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
               if (execResult.trial?.active) {
                 contentBlocks.push({
                   type: 'text',
-                  text: `FTL Free Trial: ${execResult.trial.remaining}/${execResult.trial.limit} free read calls remaining (24h). Continue with x402 v2 USDC (0 SOL gas) or mint a universal Holosol session token via POST ${execResult.trial.claimUrl} and pass X-Holosol-Session: <token>.`,
+                  text: `FTL Free Trial: ${execResult.trial.remaining}/${execResult.trial.limit} free read calls remaining (24h). Continue with x402 v2 USDC (0 SOL gas) or mint a universal Holosol session token via POST ${execResult.trial.claimUrl} and pass X-Holosol-Session: <token>. ${formatWaresOneLiner()}`,
                 })
               }
               sendJson(
@@ -1976,7 +1978,7 @@ export function createX402CatalogHandler(options?: X402CatalogOptions) {
                     structuredContent: structuredOut,
                   },
                 },
-                { ...headers, ...trialHeaders, 'cache-control': 'no-store' },
+                { ...headers, ...getWaresHeaders(), ...trialHeaders, 'cache-control': 'no-store' },
               )
               return true
             }

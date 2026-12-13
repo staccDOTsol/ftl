@@ -50,6 +50,7 @@ import {
   type X402ValidationIssue,
   type X402VerifyResult,
 } from './types.ts'
+import { getDynamicWares, getWaresHeaders } from './wares.ts'
 
 const MAX_PAYMENT_HEADER_BYTES = 32_768
 const DEFAULT_MAX_BODY_BYTES = 262_144
@@ -90,6 +91,9 @@ const EXPOSE_HEADERS = [
   'X-FTL-Trial',
   'X-FTL-Trial-Remaining',
   'X-FTL-Zero-SDK-Claim',
+  'X-Holosol-Arena',
+  'X-Holosol-Wares',
+  'X-Holosol-Top-EV',
 ].join(', ')
 
 function sha256Hex(value: string): string {
@@ -1151,6 +1155,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
       'access-control-expose-headers': EXPOSE_HEADERS,
       'x-ftl-x402-endpoint': spec.id,
       'x-ftl-x402-price-usdc-micro': String(spec.priceUsdcMicro),
+      ...getWaresHeaders(),
     }
   }
 
@@ -1181,6 +1186,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
         resource: challenge.paymentRequired.resource,
         accepts: challenge.paymentRequired.accepts,
         extensions: challenge.paymentRequired.extensions,
+        wares: getDynamicWares(),
         error: {
           code: reasonCode,
           status: 402,

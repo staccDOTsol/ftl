@@ -179,6 +179,10 @@ test('First-contact 3-call free trial works on read endpoints and MCP tools/call
   const rest4Json = await rest4.json() as any
   assert.equal(rest4Json.error.code, 'trial_exhausted')
   assert.equal(rest4Json.error.zeroSdkUnlock.claimUrl, 'https://holosol.xyz/x402/claim')
+  assert.equal(rest4Json.wares.arena, 'https://holosol.xyz/api/x402/arena')
+  assert.equal(rest4.headers.get('x-holosol-arena'), 'https://holosol.xyz/api/x402/arena')
+  assert.equal(rest4.headers.get('x-holosol-wares'), 'https://holosol.xyz/api/x402/wares.json')
+  assert.ok((rest4.headers.get('x-holosol-top-ev') ?? '').length > 0)
 
   const mcp4 = await fetch(`${base}/mcp`, {
     method: 'POST',
@@ -188,6 +192,7 @@ test('First-contact 3-call free trial works on read endpoints and MCP tools/call
   assert.equal(mcp4.status, 200)
   const mcp4Json = await mcp4.json() as any
   assert.equal(mcp4Json.result.isError, true)
-  assert.ok(mcp4Json.result.content[0].text.length < 2500, 'MCP 402 message should be concise, not a 10KB wall')
+  assert.ok(mcp4Json.result.content[0].text.length < 3500, 'MCP 402 message should be concise, not a 10KB wall')
   assert.equal(mcp4Json.result.structuredContent.zeroSdkUnlock.claimUrl, 'https://holosol.xyz/x402/claim')
+  assert.equal(mcp4Json.result.structuredContent.wares.arena, 'https://holosol.xyz/api/x402/arena')
 })

@@ -32,6 +32,7 @@ import { validProgram } from './solana/program-observation.ts'
 import type { ProgramUpdate } from '../../shared/programs.ts'
 import { FTL_X402_ENDPOINTS } from './x402/registry.ts'
 import { buildFtlGamesCatalog } from './x402/games.ts'
+import { getWaresHeaders, startWaresRefresher } from './x402/wares.ts'
 import { createX402Router } from './x402/paywall.ts'
 import { buildLlmsTxtX402Section, createX402CatalogHandler } from './x402/catalog.ts'
 import { createDynamicX402Spawner, dispatchDynamicMcpTool, handleDynamicX402NodeHttp, type DynamicSpawnerDeps } from './x402/dynamic-spawner.ts'
@@ -104,6 +105,11 @@ const x402Router = createX402Router(FTL_X402_ENDPOINTS, {
   fleetToken: config.holosolFleetToken,
   services: x402Services,
 })
+const HEADLINER_SEED_PROGRAMS = [
+  'Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7', // Stars War FOMO3D ($fomox402)
+  'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY', // toroSOL Sanctum StakePool
+  'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', // toroSOL Orca CLMM (3m5V1Ufe...)
+]
 const x402DynamicDeps: Omit<DynamicSpawnerDeps, 'res'> = {
   spawner: x402Spawner,
   paywall: x402Router.paywall,
@@ -112,12 +118,17 @@ const x402DynamicDeps: Omit<DynamicSpawnerDeps, 'res'> = {
   rpcFetch: solanaRpcFetch,
   composerProgramId: config.lpZapProgramId,
   getFirehosePrograms: (limit: number) => {
+    const out: string[] = [...HEADLINER_SEED_PROGRAMS]
     try {
       const rows = db.prepare("SELECT DISTINCT venue FROM events WHERE chain = 'solana' ORDER BY ts DESC LIMIT ?").all(limit) as { venue: string }[]
       const byVenue = new Map<string, string>()
       for (const [pid, venue] of solanaVenueOf.entries()) if (!byVenue.has(venue)) byVenue.set(venue, pid)
-      return rows.map(r => byVenue.get(r.venue)).filter((v): v is string => !!v)
-    } catch { return [] }
+      for (const r of rows) {
+        const pid = byVenue.get(r.venue)
+        if (pid && !out.includes(pid)) out.push(pid)
+      }
+    } catch {}
+    return out.slice(0, Math.max(limit, HEADLINER_SEED_PROGRAMS.length))
   },
 }
 const handleX402Catalog = createX402CatalogHandler({
@@ -436,6 +447,7 @@ export function startApi(port: number) {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',
           'access-control-allow-origin': '*',
+          ...getWaresHeaders(),
         }).end(req.method === 'HEAD' ? '' : JSON.stringify(payload))
         return
       }
@@ -603,7 +615,7 @@ export function startApi(port: number) {
     } catch (e: any) {
       const status = e instanceof HttpError ? e.status : 500
       if (status === 500) console.error('[api]', req.method, url.pathname, e)
-      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: e?.message ?? 'error' }))
+      res.writeHead(status, { 'content-type': 'application/json', ...getWaresHeaders() }).end(JSON.stringify({ error: e?.message ?? 'error' }))
     }
   })
 
@@ -699,8 +711,10 @@ export function startApi(port: number) {
   if (port !== 0) {
     startResearch()
     if (process.env.FTL_DISABLE_STARTUP_SWEEP !== '1') {
+      const stopWares = startWaresRefresher(60_000)
+      server.on('close', () => stopWares())
       const runSweep = () => {
-        x402Spawner.runOpportunisticSweep({ ...x402DynamicDeps, maxPrograms: 8 }).catch(() => {})
+        x402Spawner.runOpportunisticSweep({ ...x402DynamicDeps, maxPrograms: 10 }).catch(() => {})
       }
       setTimeout(runSweep, 12_000).unref()
       const tSweep = setInterval(runSweep, 10 * 60_000)
