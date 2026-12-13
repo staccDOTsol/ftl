@@ -150,6 +150,11 @@ export function jsonTxToNTx(sig: string, slot: number, txObj: any, allInstructio
 export function wsTransactionLane(l: Lane, wssUrl: string, token?: string) {
   const ls = lane('solana', l, true)
   ls.configuredStreams = 1
+  let budget: StreamPayloadBudget | null = null
+  try { budget = new StreamPayloadBudget(config.dataDir, l, config.yellowstoneMaxPayloadBytesPerHour) } catch {}
+  if (budget) Object.assign(ls, budget.status())
+  let sessionBytes = 0
+  let sessionSamples = 0
   let attempt = 0
   const run = async () => {
     try {
@@ -185,9 +190,17 @@ export function wsTransactionLane(l: Lane, wssUrl: string, token?: string) {
           ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.ping() }, 20_000)
         })
         ws.on('message', (raw: Buffer) => {
+          const rawBytes = Buffer.isBuffer(raw) ? raw.length : Buffer.byteLength(String(raw))
+          const now = Date.now()
+          sessionBytes += rawBytes
+          sessionSamples++
+          ls.estimatedPayloadBytes = sessionBytes
+          ls.payloadSamples = sessionSamples
+          if (budget) {
+            try { Object.assign(ls, budget.observe(rawBytes, now)) } catch {}
+          }
           let msg: any
           try { msg = JSON.parse(raw.toString('utf8')) } catch { return }
-          const now = Date.now()
           if (msg.error) {
             console.error(`[sol:${l}:ws] rpc error`, redact(JSON.stringify(msg.error)))
             return

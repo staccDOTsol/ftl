@@ -73,6 +73,67 @@ const KINDS = new Set(['launch', 'pool_init', 'liq_add', 'liq_remove', 'graduate
 const chainOf = (v: string | null) => (v && CHAINS.has(v) ? (v as Chain) : null)
 const normAddr = (chain: Chain, a: string) => (chain === 'robinhood' ? a.toLowerCase() : a)
 
+function buildLiveRates(s: Status) {
+  const uptimeSec = Math.max(1, Math.round((Date.now() - started) / 1000))
+  const solLanes = s.lanes.filter(l => l.enabled && l.chain === 'solana')
+  const msgsTotal = solLanes.reduce((n, l) => n + (l.msgs ?? 0), 0)
+  const eventsTotal = solLanes.reduce((n, l) => n + (l.events ?? 0), 0)
+  const windowBytes = solLanes.reduce((n, l) => n + (l.estimatedWindowPayloadBytes ?? 0), 0)
+  const sessionBytes = solLanes.reduce((n, l) => n + (l.estimatedPayloadBytes ?? 0), 0)
+  const filterPrograms = Math.max(0, ...solLanes.map(l => l.filterPrograms ?? 0))
+  const bytesPerHr = uptimeSec >= 3600
+    ? (windowBytes > 0 ? windowBytes : (sessionBytes * 3600) / uptimeSec)
+    : (sessionBytes > 0 ? (sessionBytes * 3600) / uptimeSec : windowBytes)
+  return {
+    uptimeSec,
+    msgsPerHr: Math.round((msgsTotal * 3600) / uptimeSec),
+    eventsPerHr: Math.round((eventsTotal * 3600) / uptimeSec),
+    mibPerHr: Number((bytesPerHr / (1024 * 1024)).toFixed(2)),
+    filterPrograms,
+  }
+}
+
+function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>): string {
+  const lpZap = config.lpZapProgramId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
+  return [
+    '# FTL (Powered by Holosol)',
+    '',
+    '> Real-time 37-DEX Solana LP firehose, atomic lp-zap v4 Composer, and greedy on-chain program researcher running live on Holosol RPC at $0 incremental RPC cost.',
+    '',
+    '## Live URLs',
+    '- App: https://ftl.holosol.xyz (mirror: https://ftl.lping.fun)',
+    '- Atomic Composer UI: https://ftl.holosol.xyz/composer',
+    '- RPC Infrastructure: https://holosol.xyz (x402 SuperRPC, Official MCP xyz.holosol/superrpc)',
+    '',
+    '## Mainnet Atomic Composer (lp-zap v4)',
+    `- Program ID: ${lpZap}`,
+    '- Fee: 1 bp (0.01%) on fee-enabled composed hops; 0 custody (every builder returns unsigned v0 transactions)',
+    `- Indexed Solana LP DEXs: ${solanaProgramIds.length}`,
+    `- Live Stream Rates: ${liveRates.filterPrograms} programs, ${liveRates.eventsPerHr} events/hr, ${liveRates.msgsPerHr} msgs/hr, ${liveRates.mibPerHr} MiB/hr (${s.eventsStored} events stored)`,
+    '',
+    '## HTTP API Endpoints',
+    '- GET /api/status : live lanes, slot tip, and rolling hourly rates (liveRates)',
+    '- GET /api/venues/solana : full list of 37 indexed Solana LP DEX program IDs',
+    '- GET /api/feed?chain=solana&limit=50 : live LP events (optional &venue=<slug>)',
+    '- GET /api/leaderboard/wallets?chain=solana : active Solana LP wallets',
+    '- GET /api/programs?filter=known : indexed programs including lp-zap v4 + 37 DEXs',
+    '- GET /api/composer/health : composer status, lp-zap v4 programId, feeBps=1, recognizedPrograms map',
+    '- GET /api/composer/idl/:program : shipped or on-chain Anchor IDL',
+    '- POST /api/composer/learn/:program : greedy parallel on-chain researcher (IDL inflate, ProgramData, recent tx sampling, constant accounts, CPI callees, mints, recipes)',
+    '- POST /api/composer/intent : optimistic intent planner + live mainnet simulateTransaction',
+    '- POST /api/composer/yolo : multi-attempt build+simulate loop returning unsigned v0 tx + fresh blockhash timestamps',
+    '- POST /api/composer/tx/batch : multi-instruction atomic compose wrapper via lp-zap v4',
+    '- GET /api/solana/quote & POST /api/solana/swap : direct on-chain Solana router (1-hop and 2-hop atomic lp-zap)',
+    '- POST /api/solana/zap/plan & /api/solana/zap/build : one-tap LP zap-in and zap-out planner/builder',
+    '- WS /ws : live LP firehose WebSocket stream',
+    '',
+    '## Content Negotiation',
+    '- GET / with Accept: text/markdown or text/plain returns this manifest.',
+    '- GET / with Accept: application/json returns structured JSON discovery + liveRates.',
+    '',
+  ].join('\n')
+}
+
 function status(): Status {
   const n = (db.prepare('SELECT COUNT(*) AS n FROM events').get() as any).n
   const at = Date.now()
@@ -256,11 +317,59 @@ export function startApi(port: number) {
       let out: unknown
       const [a, b, c, d] = parts
       if (a !== 'api') {
-        if (url.pathname === '/' || url.pathname === '/health') { res.writeHead(200, { 'content-type': 'text/plain' }).end('ftl ok'); return }
+        if (url.pathname === '/llms.txt') {
+          const s = status()
+          res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', vary: 'Accept' })
+            .end(renderLlmsTxt(s, buildLiveRates(s)))
+          return
+        }
+        if (url.pathname === '/') {
+          const accept = String(req.headers.accept ?? '').toLowerCase()
+          if (!accept.includes('text/html') && (accept.includes('text/markdown') || accept.includes('text/plain'))) {
+            const s = status()
+            res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', vary: 'Accept' })
+              .end(renderLlmsTxt(s, buildLiveRates(s)))
+            return
+          }
+          if (!accept.includes('text/html') && accept.includes('application/json')) {
+            const s = status()
+            const liveRates = buildLiveRates(s)
+            res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'Accept' }).end(JSON.stringify({
+              name: 'FTL',
+              poweredBy: 'https://holosol.xyz',
+              urls: { app: 'https://ftl.holosol.xyz', mirror: 'https://ftl.lping.fun', composer: 'https://ftl.holosol.xyz/composer', llmsTxt: 'https://ftl.holosol.xyz/llms.txt' },
+              lpZap: { programId: config.lpZapProgramId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ', feeBps: 1 },
+              venuesCount: solanaProgramIds.length,
+              liveRates,
+              endpoints: {
+                status: '/api/status',
+                venues: '/api/venues/solana',
+                feed: '/api/feed?chain=solana',
+                composerHealth: '/api/composer/health',
+                composerLearn: '/api/composer/learn/:program',
+                composerIntent: '/api/composer/intent',
+                composerYolo: '/api/composer/yolo',
+                composerBatch: '/api/composer/tx/batch',
+                llmsTxt: '/llms.txt',
+              },
+            }))
+            return
+          }
+          res.writeHead(200, { 'content-type': 'text/plain', vary: 'Accept' }).end('ftl ok')
+          return
+        }
+        if (url.pathname === '/health') { res.writeHead(200, { 'content-type': 'text/plain' }).end('ftl ok'); return }
         throw new HttpError(404, 'not found')
       }
       if (req.method === 'GET') {
-        if (b === 'status') out = { ...status(), dropped: counters.dropped() }
+        if (b === 'status') {
+          const s = status()
+          out = {
+            ...s,
+            dropped: counters.dropped(),
+            liveRates: buildLiveRates(s),
+          }
+        }
         else if (b === 'venues' && c === 'solana' && !d) {
           out = { count: solanaProgramIds.length, venues: solanaProgramIds.map(program => ({ venue: solanaVenueOf.get(program)!, program })) }
         }

@@ -328,7 +328,9 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     const okSigs = rawSigs.filter((s: any) => s && !s.err).slice(0, Math.min(10, capped))
 
     // Known discriminator -> instruction name lookup from published IDL or shipped specs
-    const knownNames = new Map<string, string>()
+    const knownNames = new Map<string, string>([
+      ['e445a52e51cb9a1d', 'anchor_self_cpi_event'],
+    ])
     for (const ix of publishedIdl?.instructions ?? []) {
       const discHex = Array.isArray(ix.discriminator)
         ? Buffer.from(ix.discriminator).toString('hex')
@@ -460,8 +462,9 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
       }
     })
 
-    // Build greedy ready-to-simulate atomic recipes from top learned instructions + live mints
-    const recipes: any[] = instructions.slice(0, 3).map(ix => ({
+    // Build greedy ready-to-simulate atomic recipes from top callable learned instructions + live mints
+    const callableIxs = instructions.filter(ix => ix.name !== 'anchor_self_cpi_event')
+    const recipes: any[] = callableIxs.slice(0, 3).map(ix => ({
       title: `Replay ${ix.name} (${ix.observedIn}x live)`,
       programId,
       instruction: ix.name,
