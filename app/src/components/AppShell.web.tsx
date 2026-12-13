@@ -9,7 +9,8 @@ import { useSocial } from '@/lib/social'
 import { isMintLike } from '@/lib/swap-link'
 import { onWalletConnectRequest, useWalletSession } from '@/lib/wallet-session'
 import { LP_ZAP_V4_PROGRAM_ID } from '@/lib/known-programs'
-import { HX402_DECODE_URL, PULSE_LOOP_URL, PULSE_URL, type PulseLoopPayload, type PulsePlay } from '@/lib/pulse-beacon'
+import { HX402_DECODE_URL, PULSE_URL } from '@/lib/pulse-beacon'
+import { usePulseSse, useRollingNumber } from '@/lib/pulse-sse'
 import type { FlowEvent, Status, TokenSummary, WalletSummary } from '@/lib/types'
 import { KIND } from '@/theme'
 import { AppLink, Avatar, Dialog, Icon, LiveBadge, Notice, Placeholder, ToastProvider, useToast, type IconName } from './MarketUI.web'
@@ -142,23 +143,6 @@ function formatCompactHourly(eventsPerHour: number): string {
   return eventsPerHour.toLocaleString()
 }
 
-function usePulseLoop(): PulseLoopPayload | null {
-  const [loop, setLoop] = useState<PulseLoopPayload | null>(null)
-  useEffect(() => {
-    let alive = true
-    const load = () => {
-      void fetch(PULSE_LOOP_URL, { headers: { accept: 'application/json' } })
-        .then(r => (r.ok ? r.json() : null))
-        .then((d: PulseLoopPayload | null) => { if (alive && d && typeof d === 'object') setLoop(d) })
-        .catch(() => {})
-    }
-    load()
-    const id = setInterval(load, 20_000)
-    return () => { alive = false; clearInterval(id) }
-  }, [])
-  return loop
-}
-
 function parlayHref(endpoint: string | undefined, product: string | undefined): string {
   if (!endpoint) return PULSE_URL
   try {
@@ -175,11 +159,15 @@ function parlayHref(endpoint: string | undefined, product: string | undefined): 
 function DopamineTicker() {
   const live = useLive()
   const statusRes = useLiveResource<Status>('/api/status', 15_000)
-  const pulse = usePulseLoop()
+  const sse = usePulseSse()
   const st = statusRes.data ?? live.status
   const loop = st?.feedbackLoop
-  const slot = loop?.onchain?.slot ?? pulse?.slot ?? null
-  const toroNav = pulse?.toroSolNavSol ?? loop?.onchain?.toroSolNavSol ?? null
+  const rawSlot = sse.slot ?? loop?.onchain?.slot ?? null
+  const rawNav = sse.toroSolNavSol ?? loop?.onchain?.toroSolNavSol ?? null
+  const raw402Hr = sse.live402PerHr ?? loop?.x402?.live402PerHr ?? null
+  const slot = useRollingNumber(rawSlot, 0, 320)
+  const toroNav = useRollingNumber(rawNav, 4, 320)
+  const live402Hr = useRollingNumber(raw402Hr, 0, 320)
   const dexCount = st?.venuesCount ?? 37
   const perMin = (live.perMinute('solana') ?? 0) + (live.perMinute('robinhood') ?? 0)
   const rawPerHour = Math.max(st?.liveRates?.msgsPerHr ?? 0, st?.liveRates?.eventsPerHr ?? 0, perMin > 0 ? perMin * 60 : 0)
@@ -187,11 +175,22 @@ function DopamineTicker() {
   const dynamicApis = st?.x402DynamicCount && st.x402DynamicCount > 0 ? st.x402DynamicCount : 312
   const priceUsd = loop?.x402?.priceUsd ?? 0.0005
   const spotlight = st?.parlay?.spotlight
-  return <div className="lq-dopamine-bar" aria-label="Live ON-CHAIN x402 PULSE 3-way sync">
-    <span className="lq-dopamine-pill is-live"><i /><b>{slot ? `SLOT #${slot.toLocaleString()}` : `${dexCount} DEXs`}</b></span>
+  const pulseTickClass = sse.tickCount > 0 ? (sse.tickCount % 2 === 0 ? 'is-beat-a' : 'is-beat-b') : ''
+  return <div
+    className="lq-dopamine-bar"
+    aria-label="Live ON-CHAIN x402 PULSE 3-way sync"
+    data-sse-live={sse.sseConnected ? 'true' : 'false'}
+    data-sse-ticks={String(sse.tickCount)}
+    data-live-slot={rawSlot ? String(rawSlot) : ''}
+  >
+    <span className={`lq-dopamine-pill is-live ${pulseTickClass}`}>
+      <i className="lq-sse-dot" />
+      <b className="lq-odo-num">{slot ? `SLOT #${slot.toLocaleString()}` : `${dexCount} DEXs`}</b>
+      {sse.sseConnected ? <em className="lq-sse-hz">SSE 500ms</em> : null}
+    </span>
     {slot ? <span className="lq-dopamine-pill"><b>{dexCount}</b> DEXs</span> : null}
-    {toroNav ? <a href="https://torosol.fun" target="_blank" rel="noreferrer" className="lq-dopamine-pill is-live">toroSOL <b>{toroNav.toFixed(4)}</b></a> : null}
-    <span className="lq-dopamine-pill"><b key={eventsLabel} className="lq-pulse-tick">{eventsLabel}</b> EVENTS/HR</span>
+    {toroNav ? <a href="https://torosol.fun" target="_blank" rel="noreferrer" className="lq-dopamine-pill is-live">toroSOL <b className="lq-odo-num">{toroNav.toFixed(4)}</b></a> : null}
+    {live402Hr ? <span className="lq-dopamine-pill"><b className="lq-odo-num">{live402Hr.toLocaleString()}</b> 402/HR</span> : <span className="lq-dopamine-pill"><b key={eventsLabel} className="lq-pulse-tick">{eventsLabel}</b> EVENTS/HR</span>}
     <a href="/api/x402/discovered" target="_blank" rel="noreferrer" className="lq-dopamine-pill is-accent"><b key={dynamicApis}>{dynamicApis}+</b> x402 APIS · ${priceUsd} Base+Sol</a>
     {spotlight ? <a href={parlayHref(spotlight.x402Endpoint, spotlight.product)} target="_blank" rel="noreferrer" className="lq-dopamine-pill is-parlay">PLAY <b>{spotlight.gameId}</b>{spotlight.expectedValueBps ? ` +${Math.round(spotlight.expectedValueBps)}bp` : ''} ↗</a> : null}
     <a href={HX402_DECODE_URL} target="_blank" rel="noreferrer" className="lq-dopamine-pill"><b>HX402</b> T22</a>
@@ -202,25 +201,36 @@ function DopamineTicker() {
 
 function MarketRibbon() {
   const live = useLive()
-  const pulse = usePulseLoop()
+  const sse = usePulseSse()
   const [frozen, setFrozen] = useState<FlowEvent[] | null>(null)
   const events = useMemo(() => live.events.filter(event => event.token && event.stage === 'confirmed' && event.kind !== 'launch').slice(0, 10), [live.events])
-  const fleetPlays: PulsePlay[] = useMemo(() => (pulse?.recentPlays ?? []).slice(0, 6), [pulse])
-  return <div className="lq-ribbon" onMouseEnter={() => setFrozen(events)} onMouseLeave={() => setFrozen(null)} onFocus={() => setFrozen(events)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFrozen(null) }}>
+  const fleetPlays = useMemo(() => sse.recentPlays.slice(0, 8), [sse.recentPlays])
+  const now = Date.now()
+  return <div className="lq-ribbon" data-play-tape="true" onMouseEnter={() => setFrozen(events)} onMouseLeave={() => setFrozen(null)} onFocus={() => setFrozen(events)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFrozen(null) }}>
     <span className="lq-ribbon-label"><Icon name="activity" size={13} />LIVE PLAYS</span>
     <div className="lq-ribbon-track">
-      {fleetPlays.map((play, idx) => (
-        <a key={`play:${play.txSig ?? idx}`} href={play.txSig ? `https://solscan.io/tx/${play.txSig}` : PULSE_URL} target="_blank" rel="noreferrer" className="lq-ribbon-item lq-ribbon-play">
-          <span>{play.badge ? `${play.badge} ` : ''}{short(play.player)}</span>
+      {fleetPlays.map(play => {
+        const isFresh = play._freshUntil > now
+        return <a
+          key={play._id}
+          href={play.txSig ? `https://solscan.io/tx/${play.txSig}` : PULSE_URL}
+          target="_blank"
+          rel="noreferrer"
+          data-play-chip="true"
+          data-play-tx={play.txSig ?? ''}
+          className={`lq-ribbon-item lq-ribbon-play${isFresh ? ' is-sse-flash' : ''}`}
+        >
+          <span>{play.badge ? `${play.badge} ` : ''}{play.player.length > 16 ? short(play.player) : play.player}</span>
           <b className="lq-positive">{play.action || play.game || 'PLAY'}{play.amount ? ` ${play.amount}` : ''}</b>
-          <small>{typeof play.agoSec === 'number' ? `${play.agoSec}s` : 'live'}</small>
+          <small>{typeof play.agoSec === 'number' ? (play.agoSec === 0 ? 'now' : `${play.agoSec}s`) : 'live'}</small>
         </a>
-      ))}
+      })}
       {(frozen ?? events).map(event => {
         const amount = usdOf(event, live.status?.prices)
-        return <AppLink key={event.id} href={eventLink(event)} className="lq-ribbon-item"><span>{event.wallet ? `${short(event.wallet)} · ` : ''}{event.tokenMeta?.symbol || short(event.token)}</span><b className={event.kind === 'liq_remove' ? 'lq-negative' : 'lq-positive'}>{KIND[event.kind].glyph} {amount !== null && amount >= 0.01 ? usd(amount) : KIND[event.kind].label}</b><small>{ago(event.ts)}</small></AppLink>
+        const isFreshWs = event.ts > now - 3000
+        return <AppLink key={event.id} href={eventLink(event)} className={`lq-ribbon-item${isFreshWs ? ' is-sse-flash' : ''}`}><span>{event.wallet ? `${short(event.wallet)} · ` : ''}{event.tokenMeta?.symbol || short(event.token)}</span><b className={event.kind === 'liq_remove' ? 'lq-negative' : 'lq-positive'}>{KIND[event.kind].glyph} {amount !== null && amount >= 0.01 ? usd(amount) : KIND[event.kind].label}</b><small>{ago(event.ts)}</small></AppLink>
       })}
-      {!events.length && !fleetPlays.length ? <span className="lq-ribbon-waiting">{live.healthy ? 'Streaming live plays…' : 'Syncing Holosol stream…'}</span> : null}
+      {!events.length && !fleetPlays.length ? <span className="lq-ribbon-waiting">{live.healthy || sse.sseConnected ? 'Streaming live plays…' : 'Syncing Holosol stream…'}</span> : null}
     </div>
   </div>
 }

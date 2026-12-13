@@ -507,3 +507,19 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .lq-mw-icon img { width: 24px; height: 24px; object-fit: contain; display: block; }
 .lq-mw-name { font-size: 14px; font-weight: 600; color: #f8fafc; flex: 1; }
 .lq-mw-tag { font-family: var(--lq-mono, ui-monospace, monospace); font-size: 10px; color: #94a3b8; }
+@keyframes lqSseSlideFlash {
+  0% { opacity: 0; transform: translateX(-14px) scale(0.97); box-shadow: 0 0 18px rgba(84, 243, 184, 0.7); border-color: #54f3b8; background: rgba(84, 243, 184, 0.22); }
+  45% { opacity: 1; transform: translateX(0) scale(1); box-shadow: 0 0 12px rgba(34, 211, 238, 0.45); background: rgba(34, 211, 238, 0.14); }
+  100% { opacity: 1; transform: translateX(0) scale(1); box-shadow: none; }
+}
+@keyframes lqBeatA { 0% { box-shadow: 0 0 12px rgba(84, 243, 184, 0.55); border-color: #54f3b8; } 100% { box-shadow: none; } }
+@keyframes lqBeatB { 0% { box-shadow: 0 0 12px rgba(34, 211, 238, 0.55); border-color: #22d3ee; } 100% { box-shadow: none; } }
+.lq-dopamine-pill.is-beat-a { animation: lqBeatA 0.42s ease-out; }
+.lq-dopamine-pill.is-beat-b { animation: lqBeatB 0.42s ease-out; }
+.lq-odo-num { font-variant-numeric: tabular-nums; }
+.lq-sse-hz { font-style: normal; font-size: 9px; letter-spacing: 0.04em; color: #22d3ee; margin-left: 4px; opacity: 0.9; }
+.lq-ribbon-item.is-sse-flash { animation: lqSseSlideFlash 1.4s cubic-bezier(0.22, 1, 0.36, 1); }
+.lq-activity-item.is-fresh { animation: lqSseSlideFlash 1.2s cubic-bezier(0.22, 1, 0.36, 1); }
+.lq-button-primary { transition: transform 0.08s ease, box-shadow 0.12s ease, filter 0.12s ease; }
+.lq-button-primary:hover { box-shadow: 0 0 18px rgba(84, 243, 184, 0.38); }
+.lq-button-primary:active { transform: scale(0.975); box-shadow: 0 0 24px rgba(84, 243, 184, 0.65); }

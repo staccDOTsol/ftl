@@ -291,11 +291,11 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
   const details = (addQuote?.details ?? {}) as Record<string, string | number | boolean | null | undefined>
   async function executeWithDiscoveredWallet(chosen: DiscoveredSolanaWallet) {
     setRememberedSolanaWallet(chosen.name)
-    setPhase(`Connecting ${chosen.name}…`)
+    setPhase(`WALLET... (${chosen.name})`)
     const pubkey = await chosen.connect()
     if (!pubkey) throw new Error(`${chosen.name} did not return a public key.`)
     if (mounted.current) setActiveMultiWallet({ wallet: chosen, pubkey })
-    setPhase('Simulating fresh 1-tx lp-zap v4…')
+    setPhase('SIGNING... (1-tx lp-zap v4)')
     const intentRes = await fetch('/api/composer/intent', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -310,9 +310,10 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
       ? (intentJson.plans.find((p: any) => p?.transaction && p?.verdict === 'simulated') ?? intentJson.plans.find((p: any) => p?.transaction))
       : null
     if (!best?.transaction) throw new Error('No signable lp-zap transaction returned.')
-    setPhase(`Approve in ${chosen.name}…`)
+    setPhase(`SIGNING... (${chosen.name})`)
     const sig = await chosen.signAndSendV0(best.transaction, best.lastValidBlockHeight ?? 0)
     if (!sig) throw new Error(`${chosen.name} did not return a transaction signature.`)
+    setPhase('CONFIRMED!')
     setQuickReceipt({
       sig,
       payer: pubkey,
