@@ -336,6 +336,12 @@ test('verifies and settles via all 3 pinned facilitators (PayAI, Kobaru, Ultravi
       assert.equal(c.body.paymentPayload.x402Version, 2)
       assert.deepEqual(c.body.paymentPayload.accepted, c.body.accepted)
       assert.deepEqual(c.body.paymentPayload.resource, c.body.resource)
+      // Discovery catalogs index from settle only when bazaar rides on paymentPayload
+      const bz = c.body.paymentPayload.extensions?.bazaar
+      assert.ok(bz, 'paymentPayload.extensions.bazaar must be forwarded to the facilitator')
+      assert.equal(bz.info.input.method, 'POST')
+      assert.equal(bz.info.input.bodyType, 'json')
+      assert.equal(bz.schema.properties.input.properties.method.enum[0], 'POST')
     }
   }
 

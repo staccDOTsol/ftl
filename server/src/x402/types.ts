@@ -190,6 +190,7 @@ export interface X402FacilitatorEnvelope {
       transaction: string
       [key: string]: unknown
     }
+    extensions?: { bazaar: X402BazaarExtension }
   }
   paymentRequirements: X402PaymentRequirements
   resource: X402Resource

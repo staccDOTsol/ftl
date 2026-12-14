@@ -752,6 +752,17 @@ export function buildFacilitatorEnvelope(
     description: spec.summary,
     mimeType: 'application/json',
   }
+  // Discovery catalogs (PayAI discovery -> x402scan/AgentCash, CDP Bazaar ->
+  // agentic.market) index a resource only from the SETTLE call, and only when
+  // paymentPayload carries both `resource` and `extensions.bazaar`. Build the
+  // bazaar block server-side from the spec so a client can't spoof metadata.
+  const bazaar = buildBazaarExtension(
+    spec,
+    spec.inputSchema,
+    spec.outputSchema,
+    spec.inputExample,
+    spec.outputExample,
+  )
   const isBaseEvm = paymentPayload.accepted?.network === BASE_MAINNET_CAIP2
   const canonicalAccepted: X402PaymentRequirements = isBaseEvm
     ? {
@@ -796,6 +807,7 @@ export function buildFacilitatorEnvelope(
       resource: canonicalResource,
       accepted: canonicalAccepted,
       payload: paymentPayload.payload,
+      extensions: { bazaar },
     },
     paymentRequirements: canonicalAccepted,
     resource: canonicalResource,
