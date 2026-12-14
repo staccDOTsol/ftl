@@ -4,4 +4,3 @@ server/data
 server/.env
 **/.env
 .git
-edge
