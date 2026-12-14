@@ -113,10 +113,22 @@ const handleComposerService = createComposerServiceHandler({
   composerProgramId: config.lpZapProgramId,
   router: handleSolanaRouter,
   hotTokens: limit => hot(new URLSearchParams({ chain: 'solana', limit: String(limit) })),
-  onLearn: learned => {
-    try { x402Spawner.recordDiscovery(learned) } catch {}
+  // Free /api/composer/* copies of paid routes: small per-IP budget for the app,
+  // unlimited with the operator token, 402 pointing at the paid route after that.
+  gate: {
+    token: process.env.FTL_SPAWN_ADMIN_TOKEN || process.env.HOLOSOL_FLEET_TOKEN || '',
+    freePerMinute: Number.isFinite(Number(process.env.FTL_COMPOSER_FREE_PER_MIN))
+      ? Number(process.env.FTL_COMPOSER_FREE_PER_MIN)
+      : 12,
   },
 })
+// Only paid learns (x402 routes) feed the spawner catalog. Free learns no longer
+// graduate new paid endpoints.
+const paidLearnProgram: typeof handleComposerService.learnProgram = async (...args) => {
+  const learned = await handleComposerService.learnProgram(...args)
+  try { x402Spawner.recordDiscovery(learned) } catch {}
+  return learned
+}
 const x402Services: Record<string, unknown> = {
   db,
   rpcUrl: config.solanaQuoteRpc,
@@ -128,7 +140,7 @@ const x402Services: Record<string, unknown> = {
   composerProgramId: config.lpZapProgramId,
   router: handleSolanaRouter,
   composer: handleComposerService,
-  learnProgram: handleComposerService.learnProgram,
+  learnProgram: paidLearnProgram,
   fetchIdl: handleComposerService.fetchIdl,
   positions: handleSolanaRouter.positions,
   prices,
@@ -366,7 +378,7 @@ setLocalFeedbackStateSupplier(() => {
     slot,
     live402PerHr: Math.round((totals.challengesIssued ?? 0) / uptimeHr),
     activeEndpoints: FTL_X402_ENDPOINTS.length + x402Spawner.listRecords().length,
-    programId: config.lpZapProgramId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ',
+    programId: config.lpZapProgramId,
     origin: 'https://ftl.holosol.xyz',
   }
 })
@@ -468,7 +480,7 @@ function buildLiveRates(s: Status) {
 }
 
 function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>, origin = 'https://ftl.holosol.xyz'): string {
-  const lpZap = config.lpZapProgramId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
+  const lpZap = config.lpZapProgramId
   return [
     '# FTL (Powered by Holosol)',
     '',
@@ -818,7 +830,7 @@ export function startApi(port: number) {
               name: 'FTL',
               poweredBy: 'https://holosol.xyz',
               urls: { app: reqOrigin, mirror: reqOrigin === 'https://ftl.lping.fun' ? 'https://ftl.holosol.xyz' : 'https://ftl.lping.fun', composer: `${reqOrigin}/composer`, a2a: `${reqOrigin}/a2a`, ogImage: `${reqOrigin}/og.svg`, llmsTxt: `${reqOrigin}/llms.txt` },
-              lpZap: { programId: config.lpZapProgramId ?? 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ', feeBps: 1 },
+              lpZap: { programId: config.lpZapProgramId, feeBps: 1 },
               venuesCount: solanaProgramIds.length,
               liveRates,
               endpoints: {

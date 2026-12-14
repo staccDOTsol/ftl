@@ -233,3 +233,41 @@ test('Composer POST routes reject JSON null body and malformed nested batch fiel
     assert.equal(r.status, 400, `expected 400 for malformed payload ${JSON.stringify(payload)}`)
   }
 })
+
+test('free /api/composer/* heavy routes are gated: per-IP budget, token bypass, 402 with the paid route', async () => {
+  let clock = 1_000_000
+  const gated = createComposerServiceHandler({
+    rpcUrl: 'https://rpc.holosol.xyz/',
+    fetch: fakeRpc,
+    composerProgramId: PROGRAM,
+    gate: { token: 'op-token', freePerMinute: 2, now: () => clock },
+  })
+  const call = async (path: string, headers: Record<string, string> = {}) => {
+    let status = 0
+    let body = ''
+    const req = { method: 'POST', url: path, headers: { 'content-type': 'application/json', 'fly-client-ip': '203.0.113.9', ...headers }, socket: { remoteAddress: '10.0.0.1' } } as any
+    const res = { writeHead(s: number) { status = s; return this }, end(c?: string) { body += c ?? ''; return this } } as any
+    await gated(req, res, new URL(path, 'http://127.0.0.1'), JSON.stringify({ limit: 2 }))
+    return { status, body: JSON.parse(body || '{}') }
+  }
+  const learnPath = `/api/composer/learn/${TARGET_PROG}`
+  assert.equal((await call(learnPath)).status, 200)
+  assert.equal((await call(learnPath)).status, 200)
+  const third = await call(learnPath)
+  assert.equal(third.status, 402)
+  assert.equal(third.body.code, 'free_quota_exhausted')
+  assert.equal(third.body.paidRoute, '/api/x402/composer/learn')
+  // Another client IP has its own budget; a spoofed x-forwarded-for does not.
+  assert.equal((await call(learnPath, { 'x-forwarded-for': '198.51.100.1' })).status, 402)
+  assert.equal((await call(learnPath, { 'fly-client-ip': '198.51.100.7' })).status, 200)
+  // Operator token skips the budget; a wrong token does not.
+  assert.equal((await call(learnPath, { authorization: 'Bearer op-token' })).status, 200)
+  assert.equal((await call(learnPath, { authorization: 'Bearer nope' })).status, 402)
+  // Budget resets after a minute.
+  clock += 60_001
+  assert.equal((await call(learnPath)).status, 200)
+  // Cheap reads stay open.
+  let healthStatus = 0
+  await gated({ method: 'GET', url: '/api/composer/health', headers: {} } as any, { writeHead(s: number) { healthStatus = s; return this }, end() { return this } } as any, new URL('/api/composer/health', 'http://127.0.0.1'), '')
+  assert.equal(healthStatus, 200)
+})

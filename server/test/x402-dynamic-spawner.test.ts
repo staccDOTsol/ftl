@@ -740,11 +740,11 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
     const sweep1 = await handleDynamicX402Route(
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', authorization: 'Bearer sweep-admin' },
         rawBody: JSON.stringify({ programs: [ORCA_PROGRAM, LP_ZAP_PROGRAM_ID], maxPrograms: 4 }),
       },
       new URL('https://ftl.holosol.xyz/api/x402/spawn/sweep'),
-      { spawner, composer: mockComposer, disableDiscoveryPing: true },
+      { spawner, composer: mockComposer, disableDiscoveryPing: true, adminToken: 'sweep-admin' },
     )
     assert.ok(sweep1)
     assert.equal(sweep1.status, 200)
@@ -755,13 +755,42 @@ describe('Dynamic Greedy/Opportunistic x402 Auto-Spawner', () => {
 
     // Immediate second sweep is rate-limited (429 + Retry-After)
     const sweep2 = await handleDynamicX402Route(
-      { method: 'POST', headers: {}, rawBody: '{}' },
+      { method: 'POST', headers: { 'x-holosol-fleet-token': 'sweep-admin' }, rawBody: '{}' },
       new URL('https://ftl.holosol.xyz/api/x402/spawn/sweep'),
-      { spawner, composer: mockComposer, disableDiscoveryPing: true },
+      { spawner, composer: mockComposer, disableDiscoveryPing: true, adminToken: 'sweep-admin' },
     )
     assert.ok(sweep2)
     assert.equal(sweep2.status, 429)
     assert.ok(Number(sweep2.headers['retry-after']) >= 1)
+
+    // Anonymous and wrong-token sweeps are refused before any work.
+    const anon = await handleDynamicX402Route(
+      { method: 'POST', headers: {}, rawBody: '{}' },
+      new URL('https://ftl.holosol.xyz/api/x402/spawn/sweep'),
+      { spawner, composer: mockComposer, disableDiscoveryPing: true, adminToken: 'sweep-admin' },
+    )
+    assert.equal(anon?.status, 401)
+    const wrong = await handleDynamicX402Route(
+      { method: 'POST', headers: { authorization: 'Bearer nope' }, rawBody: '{}' },
+      new URL('https://ftl.holosol.xyz/api/x402/spawn/sweep'),
+      { spawner, composer: mockComposer, disableDiscoveryPing: true, adminToken: 'sweep-admin' },
+    )
+    assert.equal(wrong?.status, 401)
+    const prevA = process.env.FTL_SPAWN_ADMIN_TOKEN
+    const prevF = process.env.HOLOSOL_FLEET_TOKEN
+    delete process.env.FTL_SPAWN_ADMIN_TOKEN
+    delete process.env.HOLOSOL_FLEET_TOKEN
+    try {
+      const disabled = await handleDynamicX402Route(
+        { method: 'POST', headers: { authorization: 'Bearer x' }, rawBody: '{}' },
+        new URL('https://ftl.holosol.xyz/api/x402/spawn/sweep'),
+        { spawner, composer: mockComposer, disableDiscoveryPing: true },
+      )
+      assert.equal(disabled?.status, 403)
+    } finally {
+      if (prevA !== undefined) process.env.FTL_SPAWN_ADMIN_TOKEN = prevA
+      if (prevF !== undefined) process.env.HOLOSOL_FLEET_TOKEN = prevF
+    }
   })
 
   it('10. blocks adversarial inputs and leaks zero secrets, raw IPs, or local paths on RPC errors', async () => {

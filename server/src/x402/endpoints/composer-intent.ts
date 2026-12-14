@@ -15,6 +15,7 @@ import {
   decodeCompose,
 } from '../../solana/compose.ts'
 import {
+  COMPOSER_INTERNAL_CALL,
   createComposerServiceHandler,
   type ComposerRouterBridge,
 } from '../../solana/composer-service.ts'
@@ -248,7 +249,8 @@ async function invokeComposerRoute(
     method: 'POST',
     url: pathname,
     headers: { 'content-type': 'application/json' },
-  } as IncomingMessage
+    [COMPOSER_INTERNAL_CALL]: true,
+  } as unknown as IncomingMessage
 
   const res = {
     writeHead(status: number) {

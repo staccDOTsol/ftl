@@ -557,6 +557,24 @@ export interface DynamicSpawnerDeps {
   getFirehosePrograms?: (limit: number) => Promise<string[]> | string[]
   now?: () => number
   res?: ServerResponse
+  /**
+   * Operator token for POST /api/x402/spawn/sweep. The sweep runs composer
+   * learns and graduates paid endpoints, so it is not public. Falls back to
+   * env FTL_SPAWN_ADMIN_TOKEN, then HOLOSOL_FLEET_TOKEN. Unset means the
+   * sweep route is disabled (403).
+   */
+  adminToken?: string
+}
+
+function spawnAdminToken(deps: DynamicSpawnerDeps): string {
+  return (deps.adminToken ?? process.env.FTL_SPAWN_ADMIN_TOKEN ?? process.env.HOLOSOL_FLEET_TOKEN ?? '').trim()
+}
+
+function spawnTokenMatches(presented: string, expected: string): boolean {
+  if (!presented || !expected) return false
+  const a = crypto.createHash('sha256').update(presented, 'utf8').digest()
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest()
+  return crypto.timingSafeEqual(a, b)
 }
 
 export interface DynamicRouteRequestLike {
@@ -3412,6 +3430,30 @@ export async function handleDynamicX402Route(
 
   // 2. Opportunistic sweep: POST /api/x402/spawn/sweep
   if (method === 'POST' && cleanPath === '/api/x402/spawn/sweep') {
+    const expectedToken = spawnAdminToken(deps)
+    if (!expectedToken) {
+      return emit({
+        status: 403,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        body: { ok: false, error: 'Sweep is disabled', code: 'sweep_disabled' },
+      })
+    }
+    const authRaw = headers['authorization']
+    const auth = (Array.isArray(authRaw) ? authRaw[0] : authRaw) ?? ''
+    const fleetRaw = headers['x-holosol-fleet-token']
+    const fleet = (Array.isArray(fleetRaw) ? fleetRaw[0] : fleetRaw) ?? ''
+    const presented = /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, '').trim() : String(fleet).trim()
+    if (!spawnTokenMatches(presented, expectedToken)) {
+      return emit({
+        status: 401,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'www-authenticate': 'Bearer',
+        },
+        body: { ok: false, error: 'Unauthorized', code: 'unauthorized' },
+      })
+    }
     let parsedBody: Record<string, unknown> = {}
     try {
       const raw = await readRequestRawBody(req)

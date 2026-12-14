@@ -31,9 +31,17 @@ const laserstreamMaxMibPerHour = Number(env('HELIUS_LASERSTREAM_MAX_MIB_PER_HOUR
 if (!Number.isSafeInteger(laserstreamMaxMibPerHour) || laserstreamMaxMibPerHour < 0 || laserstreamMaxMibPerHour > 1024 * 1024)
   throw new Error('HELIUS_LASERSTREAM_MAX_MIB_PER_HOUR must be a non-negative integer')
 
-function lpZapProgramId(v: string | undefined): string | undefined {
-  if (v !== undefined && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v)) throw new Error('LP_ZAP_PROGRAM_ID must be a base58 program id')
-  return v
+/** lp-zap v4, 1 bp fee. The server's fee math (FEE_BPS = 1n) assumes this program. */
+export const LP_ZAP_1BP_PROGRAM_ID = 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
+/** Older 10 bp deployment. Refused: building against it would quote a fee 10x off. */
+export const LP_ZAP_10BP_PROGRAM_ID = '9D2CVzKrvB8MYXZhZzRS3a7BdDBbdzVKqFd82QnVVzjA'
+
+export function lpZapProgramId(v: string | undefined): string {
+  const id = (v ?? '').trim() || LP_ZAP_1BP_PROGRAM_ID
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id)) throw new Error('LP_ZAP_PROGRAM_ID must be a base58 program id')
+  if (id === LP_ZAP_10BP_PROGRAM_ID)
+    throw new Error(`LP_ZAP_PROGRAM_ID ${id} is the 10 bp program; this server only charges 1 bp. Use ${LP_ZAP_1BP_PROGRAM_ID}.`)
+  return id
 }
 
 export const config = {

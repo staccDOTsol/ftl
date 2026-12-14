@@ -58,6 +58,49 @@ export interface ComposerServiceOptions {
   router?: ComposerRouterBridge
   hotTokens?: (limit: number) => TokenSummary[]
   onLearn?: (learned: any) => void
+  /**
+   * Gate for the free /api/composer/* copies of the paid x402 composer routes.
+   * Unset means open (library default, used by tests). Production passes one.
+   * - token: operator/fleet token; a matching Bearer or x-holosol-fleet-token skips the budget.
+   * - freePerMinute: anonymous calls per client IP per minute on heavy routes (0 = none).
+   */
+  gate?: ComposerGateOptions
+}
+
+export interface ComposerGateOptions {
+  token?: string
+  freePerMinute?: number
+  now?: () => number
+}
+
+/** Set on in-process requests from paid x402 handlers so they skip the free gate. */
+export const COMPOSER_INTERNAL_CALL: unique symbol = Symbol.for('ftl.composer.internal')
+
+const PAID_EQUIVALENT: Record<string, string> = {
+  intercompose: '/api/x402/composer/batch',
+  learn: '/api/x402/composer/learn',
+  research: '/api/x402/composer/learn',
+  intent: '/api/x402/composer/intent',
+  yolo: '/api/x402/composer/intent',
+  tx: '/api/x402/composer/batch',
+  diagnose: '/api/x402/composer/diagnose',
+  send: '/api/x402/composer/batch',
+}
+
+function firstHeader(v: string | string[] | undefined): string {
+  return String((Array.isArray(v) ? v[0] : v) ?? '').trim()
+}
+
+function gateTokenMatches(presented: string, expected: string): boolean {
+  if (!presented || !expected) return false
+  const a = crypto.createHash('sha256').update(presented, 'utf8').digest()
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest()
+  return crypto.timingSafeEqual(a, b)
+}
+
+/** Client IP: Fly's edge header (set by the proxy, not the caller), else the socket. */
+function composerClientIp(req: IncomingMessage): string {
+  return firstHeader(req.headers['fly-client-ip']) || req.socket?.remoteAddress || 'unknown'
 }
 
 const VENUE_IDL_FILE: Record<string, string> = {
@@ -859,10 +902,50 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
     }
   }
 
+  const freeBuckets = new Map<string, { start: number; count: number }>()
+
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL, rawBody: string): Promise<boolean> {
     if (!url.pathname.startsWith('/api/composer')) return false
     const subPath = url.pathname.slice('/api/composer'.length) || '/'
     const parts = subPath.split('/').filter(Boolean)
+
+    const heavy =
+      (req.method === 'POST' && parts[0] === 'intercompose') ||
+      ((req.method === 'GET' || req.method === 'POST') && (parts[0] === 'learn' || parts[0] === 'research')) ||
+      (req.method === 'POST' && ['intent', 'yolo', 'tx', 'diagnose', 'send', 'research'].includes(parts[0] ?? ''))
+    if (heavy && options.gate && !(req as any)[COMPOSER_INTERNAL_CALL]) {
+      const gate = options.gate
+      const auth = firstHeader(req.headers.authorization)
+      const presented = /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, '').trim() : firstHeader(req.headers['x-holosol-fleet-token'])
+      if (!gateTokenMatches(presented, (gate.token ?? '').trim())) {
+        const limit = Math.max(0, Math.floor(gate.freePerMinute ?? 0))
+        const now = (gate.now ?? Date.now)()
+        const ip = composerClientIp(req)
+        const bucket = freeBuckets.get(ip)
+        const windowStart = bucket && now - bucket.start < 60_000 ? bucket.start : now
+        const used = bucket && windowStart === bucket.start ? bucket.count : 0
+        if (used >= limit) {
+          const retryAfter = Math.max(1, Math.ceil((windowStart + 60_000 - now) / 1000))
+          res.writeHead(402, {
+            'content-type': 'application/json',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+            'retry-after': String(retryAfter),
+          }).end(JSON.stringify({
+            ok: false,
+            code: 'free_quota_exhausted',
+            error: 'Free composer quota used up. Use the paid x402 route.',
+            paidRoute: PAID_EQUIVALENT[parts[0] ?? ''] ?? '/api/x402/composer/intent',
+            retryAfterSeconds: retryAfter,
+          }))
+          return true
+        }
+        freeBuckets.set(ip, { start: windowStart, count: used + 1 })
+        if (freeBuckets.size > 50_000) {
+          for (const [k, v] of freeBuckets) if (now - v.start >= 60_000) freeBuckets.delete(k)
+        }
+      }
+    }
 
     try {
       if (req.method === 'GET' && (subPath === '/' || subPath === '/health')) {
