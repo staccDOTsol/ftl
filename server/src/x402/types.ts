@@ -16,7 +16,7 @@ export const PAYMENT_REQUIRED_HEADER_MAX_BYTES = 12_288 as const
 export const MIN_PRICE_USDC_MICRO = 100 as const
 export const INTERNAL_BYPASS_TAG = 'stacc' as const
 
-export type FacilitatorId = 'payai' | 'kobaru' | 'ultravioleta' | 'cdp'
+export type FacilitatorId = 'payai' | 'kobaru' | 'ultravioleta'
 
 export interface FacilitatorConfig {
   readonly id: FacilitatorId
@@ -315,8 +315,6 @@ export interface X402PaywallOptions {
   trialWindowMs?: number
   trialEligiblePaths?: readonly string[]
   now?: () => number
-  /** Coinbase CDP facilitator (Base rail on routes >= its min price). Defaults to CDP_API_KEY_ID/SECRET env; null turns it off. */
-  cdp?: import('./cdp.ts').CdpFacilitatorAuth | null
 }
 
 export interface X402RequestInput {
