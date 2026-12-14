@@ -9,6 +9,6 @@ export default function SwapTerminal({ initial }: { initial: SwapLink }) {
   return <View style={{ gap: 10, padding: 14 }}>
     <Txt v="h1">{initial.mode === 'liquidity' ? 'Liquidity' : 'Swap'}</Txt>
     <Txt v="small">The swap terminal signs with browser and embedded wallets on the web. This native build does not yet have a compatible trading wallet.</Txt>
-    <Button label="Open the web swap terminal" onPress={() => void Linking.openURL(`https://${process.env.EXPO_PUBLIC_WEB_HOST ?? 'liquidityxyz.fun'}${swapLink(initial.inputMint, initial.outputMint, initial.amount, { mode: initial.mode, pool: initial.pool, action: initial.action })}`)} />
+    <Button label="Open FTL Terminal" onPress={() => void Linking.openURL(`https://${process.env.EXPO_PUBLIC_WEB_HOST ?? 'ftl.holosol.xyz'}${swapLink(initial.inputMint, initial.outputMint, initial.amount, { mode: initial.mode, pool: initial.pool, action: initial.action })}`)} />
   </View>
 }

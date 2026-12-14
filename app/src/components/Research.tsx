@@ -142,7 +142,7 @@ export function ResearchRow({ coin, mode, onPress }: { coin: ResearchCoin; mode:
       <TokenAvatar image={coin.image} label={researchName(coin)} size={42} chain={coin.chain} />
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
         <Txt v="h2" numberOfLines={1}>{researchName(coin)}</Txt>
-        {official ? <Txt v="label" color={C.accent}>Official liquidityxyz token</Txt> : null}
+        {official ? <Txt v="label" color={C.accent}>FTL · HOLOSOL</Txt> : null}
         <Txt v="monoSmall" numberOfLines={1}>{CHAIN[coin.chain].label} · {coin.name || 'Unnamed'} · {short(coin.address, 6)}</Txt>
         <Txt v="monoSmall" numberOfLines={1}>{coin.liveLiquidity ? `${coin.liveLiquidity.poolInits} pools · ${coin.liveLiquidity.adds} adds · ${coin.liveLiquidity.removes} pulls${coin.coverage.priceTrades ? ` · ${coin.coverage.priceTrades} swap ${coin.coverage.priceTrades === 1 ? 'sample' : 'samples'}` : ''}` : 'Stream coverage pending'}</Txt>
         {coin.provisional ? <ProvisionalLine provisional={coin.provisional} /> : null}

@@ -5,7 +5,7 @@
 // The Composer engine is a hosted HTTP service. Every builder returns an
 // UNSIGNED transaction for the payer named in the request; nothing here signs.
 
-export const COMPOSER_URL = (process.env.EXPO_PUBLIC_COMPOSER_URL ?? 'https://the-composer-svc.fly.dev').replace(/\/$/, '')
+export const COMPOSER_URL = (process.env.EXPO_PUBLIC_COMPOSER_URL ?? `${(process.env.EXPO_PUBLIC_API_URL ?? 'https://ftl.holosol.xyz').replace(/\/$/, '')}/api/composer`).replace(/\/$/, '')
 
 // ---------------------------------------------------------------- state ----
 

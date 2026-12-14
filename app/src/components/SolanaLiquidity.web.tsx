@@ -16,6 +16,7 @@ import { FollowTradingWallet } from './FollowTradingWallet.web'
 import { WrapSol } from './WrapSol.web'
 import { PoolYield } from './PoolYield.web'
 import { useTokenMeta } from '@/lib/token-meta'
+import { venue as formatVenue } from '@/lib/format'
 
 const ADVANCED = new Set(['tickLowerIndex', 'tickUpperIndex', 'minBinId', 'maxBinId', 'strategyType', 'configIndex'])
 const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
@@ -24,11 +25,11 @@ const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 // known FTL pool also selects its venue and pair; an unknown address is pasted as is.
 type Props = { t: TokenSummary; pools: PoolSummary[]; signer: SolanaSigner | null; onBack?: () => void; onLockChange: (locked: boolean) => void; origin?: FlowEvent | null; initialAction?: TradeAction; exitRequest?: boolean; initialPool?: string | null; initialVenue?: string; initialOperation?: LiquidityOperation }
 type Batch = { build: LiquidityBuild; owner: string; version: '1' | '0'; next: number; confirmed: string[]; pending?: { signature: string; lastValidBlockHeight: number } }
-const BATCH_KEY = 'liquidityxyz.solana.liquidity-batch.v1'
-const PENDING_KEY = 'liquidityxyz.solana.pending.v1'
+const BATCH_KEY = 'ftl.solana.liquidity-batch.v1'
+const PENDING_KEY = 'ftl.solana.pending.v1'
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Liquidity request failed. Try again.'
 const title = (operation: LiquidityOperation) => operation === 'initialize' ? 'Initialize pool' : operation === 'add' ? 'Add liquidity' : 'Remove liquidity'
-const venueName = (id: string) => id.replaceAll('-', ' ')
+const venueName = (id: string) => formatVenue(id)
 const routingVenue = (id: string) => id === 'raydium-amm' ? 'raydium-amm-v4' : id
 function readBatch(): Batch | null {
   try {
@@ -185,11 +186,14 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
     return values
   }
   async function requestQuote() {
-    if (!owner || !version || !canOperate) throw new Error('Connect a supported wallet and choose an available operation.')
-    if (operation !== 'initialize' && !pool) throw new Error('Choose a pool first.')
-    const intent = { venue, operation, owner, ...(operation !== 'initialize' ? { pool } : {}), mintA, mintB,
-      ...(positionId ? { position: positionId } : {}), slippageBps, parameters: parameterValues(), transactionVersion: version }
+    if (!canOperate) throw new Error('Choose an available venue and operation.')
+    if (operation !== 'initialize' && !pool && owner) throw new Error('Choose a pool first.')
+    const quoteOwner = owner ?? '11111111111111111111111111111111'
+    const quoteVersion = version ?? '0'
+    const intent = { venue, operation, owner: quoteOwner, ...(operation !== 'initialize' && pool ? { pool } : {}), mintA, mintB,
+      ...(positionId ? { position: positionId } : {}), slippageBps, parameters: parameterValues(), transactionVersion: quoteVersion }
     if (operation === 'remove') {
+      if (!owner) throw new Error('Connect your wallet to quote removing a position.')
       if (!selectedPosition) throw new Error('Choose one of your positions before removing liquidity.')
       if (percentageRemoval) {
         if (!/^\d+$/.test(removeBps) || Number(removeBps) < 1 || Number(removeBps) > 10000) throw new Error('Choose the share of your position to withdraw.')
@@ -197,13 +201,20 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
     }
     const raw = (value: string, mint: string) => {
       if (!value.trim() || Number(value) === 0) return '0'
-      if (!tokens[mint] || (mint === SOL_MINT && tokens[mint].nativeSol !== nativeSol)) throw new Error('Waiting for token decimals and balances. Try again shortly.')
-      const amount = toAtomic(value, tokens[mint].decimals)
-      if (tokens[mint].owner === owner && tokens[mint].raw !== null && BigInt(amount) > BigInt(tokens[mint].raw!)) throw new Error(`Amount exceeds the ${shortMint(mint)} balance.`)
+      const decimals = tokens[mint]?.decimals ?? (mint === SOL_MINT ? 9 : mint === USDC_MINT ? 6 : 6)
+      const amount = toAtomic(value, decimals)
+      if (owner && tokens[mint]?.owner === owner && tokens[mint]?.raw !== null && BigInt(amount) > BigInt(tokens[mint].raw!)) throw new Error(`Amount exceeds the ${shortMint(mint)} balance.`)
       return amount
     }
+    let rawA = operation === 'remove' ? '0' : raw(amountA, mintA)
+    let rawB = operation === 'remove' ? '0' : raw(amountB, mintB)
+    if (operation !== 'remove' && rawA === '0' && rawB === '0') {
+      const defaultSide = mintB === SOL_MINT ? '0.1' : '1'
+      const defaultDec = tokens[mintB]?.decimals ?? (mintB === SOL_MINT ? 9 : mintB === USDC_MINT ? 6 : 6)
+      rawB = toAtomic(defaultSide, defaultDec)
+    }
     setPhase('Quoting liquidity…'); setQuote(null)
-    const response = await liquidityQuote({ ...intent, ...(operation === 'remove' ? (percentageRemoval ? { parameters: { ...intent.parameters, removeBps: Number(removeBps) } } : { liquidity }) : { amountA: raw(amountA, mintA), amountB: raw(amountB, mintB) }) })
+    const response = await liquidityQuote({ ...intent, ...(operation === 'remove' ? (percentageRemoval ? { parameters: { ...intent.parameters, removeBps: Number(removeBps) } } : { liquidity }) : { amountA: rawA, amountB: rawB }) })
     assertLiquidityQuote(response, intent)
     if (mounted.current && current.current.key === key) setQuote({ quote: response, key })
   }
@@ -283,7 +294,10 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
   const fieldControl = (field: LiquidityParameter) => <Parameter key={`${operation}:${field.name}`} field={field} value={parameters[field.name] ?? String(field.default ?? '')} disabled={locked} change={value => setParameters(previous => ({ ...previous, [field.name]: value }))} />
   return <View style={st.stack}>
     <View style={st.between}>
-      <View><Txt v="h2">Liquidity</Txt><Txt v="small">Open a pool, add to it, or pull your position. Every step signs with your wallet.</Txt></View>
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 200, minWidth: 0, maxWidth: '100%' }}>
+        <Txt v="h2">Liquidity</Txt>
+        <Txt v="small" style={{ flexShrink: 1, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'break-word' } as any}>Add, open, or exit LP. Wallet signs every step.</Txt>
+      </View>
       {owner ? <View style={st.pill}><View style={[st.dot, { backgroundColor: C.accent }]} /><Txt v="monoSmall" color={C.text}>{shortMint(owner)} · V{version}</Txt></View> : null}
     </View>
     {owner ? <FollowTradingWallet address={owner} /> : null}
@@ -310,7 +324,7 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
         {operation === 'remove' ? <>
           <View style={st.between}><Txt v="label">Your positions</Txt><Button label="Refresh" kind="quiet" disabled={busy || !owner} onPress={() => void act(refreshPositions)} /></View>
           {positions?.owner === owner && positions?.errors.some(item => item.venue === venue) ? <Txt v="small" color={C.warn}>This venue could not return all positions. Refresh before treating an empty result as no position.</Txt> : null}
-          {!owner ? <Txt v="small">Connect your wallet to load positions.</Txt> : positions?.owner !== owner ? <Txt v="small">{positionError?.owner === owner ? 'Positions unavailable. Refresh to try again.' : 'Loading your positions…'}</Txt> : venuePositions.length === 0 ? <Txt v="small">No positions returned for this wallet and pool.</Txt> : venuePositions.map(item => <Button key={item.position} kind={positionId === item.position ? 'primary' : 'ghost'} label={`${shortMint(item.position)}${item.removalMode === 'percentage' ? ' · bin position' : ` · ${item.liquidity ?? '—'} liquidity units`}`} disabled={locked} onPress={() => choosePosition(item)} />)}
+          {!owner ? <Txt v="small">Connect your wallet to load positions.</Txt> : positions?.owner !== owner ? <Txt v="small">{positionError?.owner === owner ? 'Positions unavailable. Refresh to try again.' : 'Loading your positions…'}</Txt> : venuePositions.length === 0 ? <Txt v="small">No positions returned for this wallet and pool.</Txt> : venuePositions.map(item => <Button key={item.position} kind={positionId === item.position ? 'primary' : 'ghost'} label={`${shortMint(item.position)}${item.removalMode === 'percentage' ? ' · bin position' : ` · ${item.liquidity ?? '-'} liquidity units`}`} disabled={locked} onPress={() => choosePosition(item)} />)}
         </> : null}
       </View> : null}
       {operation !== 'remove' ? <View style={st.section}>
@@ -333,7 +347,7 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
           <Txt v="small">{rangeManual ? 'Using the ticks you entered.' : `Auto. The range is inferred from your amounts around the live price: more ${label(mintA)} leans above it, more ${label(mintB)} leans below.`}</Txt>
           {advanced ? advancedSchema.map(fieldControl) : null}
         </View> : advancedSchema.length ? <><Chip label={advanced ? 'Hide advanced' : 'Advanced'} active={advanced} onPress={() => setAdvanced(value => !value)} />{advanced ? advancedSchema.map(fieldControl) : null}</> : null}
-      </View> : percentageRemoval ? <View style={st.section}><Txt v="label">Share to withdraw</Txt><Txt v="h1">{removeBps ? `${Number(removeBps) / 100}%` : 'Choose a share'}</Txt><Txt v="small">Applies across this position’s bin range.</Txt><View style={st.row}>{[10, 25, 50, 100].map(percent => <Chip key={percent} label={`${percent}%`} active={removeBps === String(percent * 100)} onPress={() => { if (!locked && selectedPosition) setParameters(previous => ({ ...previous, removeBps: String(percent * 100) })) }} />)}</View></View> : <View style={st.section}><Txt v="label">Liquidity to withdraw</Txt><Txt v="monoSmall">Position holds {selectedPosition?.liquidity ?? '—'} liquidity units</Txt><TextInput accessibilityLabel="Liquidity units to remove" value={liquidity} onChangeText={setLiquidity} editable={!locked} keyboardType="number-pad" placeholder="0" placeholderTextColor={C.faint} style={st.amount} /><View style={st.row}>{[10, 25, 50, 100].map(percent => <Chip key={percent} label={`${percent}%`} onPress={() => { if (!locked && selectedPosition?.liquidity) setLiquidity(balancePercent(selectedPosition.liquidity, percent, false).toString()) }} />)}</View></View>}
+      </View> : percentageRemoval ? <View style={st.section}><Txt v="label">Share to withdraw</Txt><Txt v="h1">{removeBps ? `${Number(removeBps) / 100}%` : 'Choose a share'}</Txt><Txt v="small">Applies across this position’s bin range.</Txt><View style={st.row}>{[10, 25, 50, 100].map(percent => <Chip key={percent} label={`${percent}%`} active={removeBps === String(percent * 100)} onPress={() => { if (!locked && selectedPosition) setParameters(previous => ({ ...previous, removeBps: String(percent * 100) })) }} />)}</View></View> : <View style={st.section}><Txt v="label">Liquidity to withdraw</Txt><Txt v="monoSmall">Position holds {selectedPosition?.liquidity ?? '-'} liquidity units</Txt><TextInput accessibilityLabel="Liquidity units to remove" value={liquidity} onChangeText={setLiquidity} editable={!locked} keyboardType="number-pad" placeholder="0" placeholderTextColor={C.faint} style={st.amount} /><View style={st.row}>{[10, 25, 50, 100].map(percent => <Chip key={percent} label={`${percent}%`} onPress={() => { if (!locked && selectedPosition?.liquidity) setLiquidity(balancePercent(selectedPosition.liquidity, percent, false).toString()) }} />)}</View></View>}
       {basicSchema.length ? <View style={st.row}>{basicSchema.map(fieldControl)}</View> : null}
       <View style={st.between}><Txt v="label">Slippage</Txt><View style={st.row}>{[50, 100, 300].map(value => <Chip key={value} label={`${value / 100}%`} active={slippageBps === value} onPress={() => { if (!locked) setSlippageBps(value) }} />)}</View></View>
     </>}
@@ -347,7 +361,7 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
       </View>)}
       {details.priceLower !== undefined && details.priceUpper !== undefined ? <View style={st.rangeBox}>
         <View style={st.between}><Txt v="label">Range{details.inferredRange ? ' · auto' : ''}</Txt><Txt v="monoSmall">{label(quote.mintB ?? mintB)} per {label(quote.mintA ?? mintA)}</Txt></View>
-        <View style={st.between}><Txt v="num">{String(details.priceLower)}</Txt><Txt v="monoSmall" color={C.accent}>now {String(details.priceCurrent ?? '—')}</Txt><Txt v="num">{String(details.priceUpper)}</Txt></View>
+        <View style={st.between}><Txt v="num">{String(details.priceLower)}</Txt><Txt v="monoSmall" color={C.accent}>now {String(details.priceCurrent ?? '-')}</Txt><Txt v="num">{String(details.priceUpper)}</Txt></View>
         <Txt v="monoSmall">{details.tickLowerIndex !== undefined ? `ticks ${String(details.tickLowerIndex)} → ${String(details.tickUpperIndex)}` : details.minBinId !== undefined ? `bins ${String(details.minBinId)} → ${String(details.maxBinId)}` : ''}</Txt>
       </View> : null}
       {quote.mintA && quote.mintB ? <Txt v="monoSmall" selectable>Pool order A {shortMint(quote.mintA)} · B {shortMint(quote.mintB)}</Txt> : null}
@@ -367,8 +381,10 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
       {!batch.pending ? <Button kind="quiet" label="Stop remaining steps" disabled={busy} onPress={() => { persist(null); setQuote(null); void refreshPositions() }} /> : null}
     </View> : <View style={st.row}>
       {signer && !owner ? <Button label="Connect wallet" disabled={busy} onPress={() => void act(signer.connect)} style={{ flex: 1 }} /> : null}
-      <Button kind={quote ? 'ghost' : 'primary'} label={quote ? 'Requote' : 'Quote liquidity'} disabled={busy || !owner || !version || !canOperate} onPress={() => void act(requestQuote)} style={{ flex: 1 }} />
-      {quote ? <Button label="Review & sign" disabled={busy || quote.expiresAt <= now} onPress={() => void act(start)} style={{ flex: 1 }} /> : null}
+      <Button kind={quote ? 'ghost' : 'primary'} label={quote ? 'Requote' : 'Quote liquidity'} disabled={busy || !canOperate} onPress={() => void act(requestQuote)} style={{ flex: 1 }} />
+      {quote ? (owner && version
+        ? <Button label="Review & sign" disabled={busy || quote.expiresAt <= now} onPress={() => void act(start)} style={{ flex: 1 }} />
+        : signer ? <Button label="Connect to sign" disabled={busy} onPress={() => void act(signer.connect)} style={{ flex: 1 }} /> : null) : null}
     </View>}
     {result ? <View style={[st.quote, { borderColor: C.accent + '66' }]}><Txt v="h2" color={C.accent}>{result.operation === 'initialize' ? 'Pool opened' : result.operation === 'remove' ? 'Liquidity withdrawn' : 'Liquidity added'}</Txt><Txt v="monoSmall" selectable>Pool {result.pool}</Txt>{result.position ? <Txt v="monoSmall" selectable>Position {result.position}</Txt> : null}<View style={st.row}>{result.signatures.map((signature, i) => <Chip key={signature} label={`Transaction ${i + 1} ↗`} color={C.accent} active onPress={() => void Linking.openURL(`https://solscan.io/tx/${signature}`)} />)}</View>{result.operation === 'initialize' ? <Button label="Add liquidity to this pool" disabled={locked} onPress={() => { setPool(result.pool); setOperation('add'); setParameters({}); setQuote(null) }} /> : null}
       {result.signatures.length ? <ShareMove chain="solana" token={t.address} symbol={t.symbol || meta[t.address]?.symbol || undefined} graduated={!!t.graduatedTs} tx={result.signatures[result.signatures.length - 1]} move={{ venue: result.venue as MoveVenue, operation: result.operation, pool: result.pool, amounts: result.amounts.slice(0, 4).map(amount => ({ mint: amount.mint, amount: fromAtomic(amount.expectedRaw, amount.decimals), symbol: label(amount.mint) })) } satisfies Move} /> : null}</View> : null}
@@ -379,7 +395,7 @@ export default function SolanaLiquidity({ t, pools, signer, onBack, onLockChange
       {positions?.owner === owner ? positions.errors.map(item => <Txt key={item.venue} v="monoSmall">{venueName(item.venue)}: {item.error}</Txt>) : null}
       {owner && positions?.owner !== owner && positionError?.owner !== owner ? <Txt v="small">Loading positions…</Txt> : null}
       {tokenPositions.map(position => <View key={`${position.venue}:${position.position}`} style={st.between}>
-        <View style={{ gap: 4 }}><Txt v="h2">{venueName(position.venue)}</Txt><Txt v="monoSmall" selectable>{shortMint(position.position)} · {label(position.mintA)} / {label(position.mintB)} · {position.removalMode === 'percentage' ? 'bin position' : `${position.liquidity ?? '—'} units`}</Txt><PoolYield venue={position.venue} pool={position.pool} /></View>
+        <View style={{ gap: 4, flex: 1, minWidth: 0 }}><Txt v="h2">{venueName(position.venue)}</Txt><Txt v="monoSmall" selectable>{shortMint(position.position)} · {label(position.mintA)} / {label(position.mintB)} · {position.removalMode === 'percentage' ? 'bin position' : `${position.liquidity ?? '-'} units`}</Txt><PoolYield venue={position.venue} pool={position.pool} /></View>
         <Button kind="ghost" label="Exit" disabled={locked} onPress={() => { choosePosition(position); setOperation('remove'); setParameters({}) }} />
       </View>)}
       {owner && positions?.owner === owner && !tokenPositions.length ? <Txt v="small">No positions on this token for {shortMint(owner)}.</Txt> : null}
@@ -393,10 +409,10 @@ function Parameter({ field, value, change, disabled }: { field: LiquidityParamet
   return <View style={[st.stack, { minWidth: 160, flexGrow: 1 }]}><Txt v="label">{field.label}{field.required ? '' : ' · optional'}</Txt>{options ? <View style={st.row}>{options.map(option => { const item = typeof option === 'string' ? { value: option, label: option } : option; return <Chip key={String(item.value)} label={item.label} active={value === String(item.value)} onPress={() => { if (!disabled) change(String(item.value)) }} /> })}</View> : <TextInput accessibilityLabel={field.label} value={value} onChangeText={change} editable={!disabled} autoCapitalize="none" placeholder={field.default !== undefined ? String(field.default) : 'auto'} placeholderTextColor={C.faint} style={st.input} />}</View>
 }
 const st = StyleSheet.create({
-  stack: { gap: 10 }, row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  stack: { gap: 10, minWidth: 0, maxWidth: '100%' }, row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
-  section: { gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: C.line, backgroundColor: C.surface },
+  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, minWidth: 0, maxWidth: '100%' },
+  section: { gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: C.line, backgroundColor: C.surface, minWidth: 0, maxWidth: '100%' },
   amountBox: { gap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: C.lineStrong, backgroundColor: C.bg },
   rangeBox: { gap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: C.line, backgroundColor: C.raised },
   quote: { gap: 10, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: C.lineStrong, backgroundColor: C.bg },

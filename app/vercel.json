@@ -2,8 +2,18 @@
   "buildCommand": "",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/api/helius/:path*", "destination": "https://ftl-firehose.fly.dev/api/helius/:path*" },
+    { "source": "/api/helius/:path*", "destination": "https://ftl.holosol.xyz/api/helius/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
-  "headers": [{ "source": "/_expo/(.*)", "headers": [{ "key": "cache-control", "value": "public, max-age=31536000, immutable" }] }]
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "Link", "value": "<https://holosol.xyz/.well-known/x402.json>; rel=\"payment\", <https://holosol.xyz/.well-known/mcp.json>; rel=\"mcp\", <https://holosol.xyz/llms.txt>; rel=\"llms\"" },
+        { "key": "X-Holosol-Discovery", "value": "https://holosol.xyz/.well-known/x402.json" },
+        { "key": "Vary", "value": "Accept" }
+      ]
+    },
+    { "source": "/_expo/(.*)", "headers": [{ "key": "cache-control", "value": "public, max-age=31536000, immutable" }] }
+  ]
 }

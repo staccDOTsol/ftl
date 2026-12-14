@@ -72,11 +72,11 @@ export function NowFeed({ onFullFeed }: { onFullFeed: () => void }) {
         <Pressable
           onPress={() => router.push(`/token/robinhood/${OFFICIAL_TOKEN_CA}`)}
           accessibilityRole="button"
-          accessibilityLabel={`Open official liquidityxyz token on Robinhood Chain: ${OFFICIAL_TOKEN_CA}`}
+          accessibilityLabel={`Open FTL token on Robinhood Chain: ${OFFICIAL_TOKEN_CA}`}
           style={({ pressed }) => [st.officialMain, pressed && { opacity: 0.7 }]}
         >
           <View style={{ flex: 1, gap: 2 }}>
-            <Text style={st.officialTitle}>OFFICIAL TOKEN <Text style={{ color: C.text }}>LXYZ</Text></Text>
+            <Text style={st.officialTitle}>FTL · HOLOSOL <Text style={{ color: C.text }}>LIVE</Text></Text>
             <Text style={st.officialDetail}>Robinhood Chain · {short(OFFICIAL_TOKEN_CA, 6)}</Text>
           </View>
           <Text style={st.officialLink}>OPEN →</Text>

@@ -12,6 +12,8 @@ primary_region = 'ewr'
   PROGRAM_DISCOVERY = '1'
   PROGRAM_DISCOVERY_BACKFILL = '1'
   COMPOSER_URL = 'https://the-composer-svc.fly.dev'
+  # lp-zap v4, 1 bp. The 10 bp program is refused at startup.
+  LP_ZAP_PROGRAM_ID = 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
 
 [mounts]
   source = 'ftl_data'

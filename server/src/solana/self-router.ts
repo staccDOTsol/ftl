@@ -594,7 +594,7 @@ export class DirectSolanaRouter {
   private async simulate(wire: string): Promise<boolean> {
     let response: Response
     try {
-      response = await fetch(this.rpcUrl, { method: 'POST',
+      response = await this.rpcFetch(this.rpcUrl, { method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'simulateTransaction',
           params: [wire, { encoding: 'base64', sigVerify: false,
@@ -617,7 +617,7 @@ export class DirectSolanaRouter {
   private async simulateOutcome(wire: string, output: { address: string; preAmount: bigint }): Promise<bigint | null> {
     let response: Response
     try {
-      response = await fetch(this.rpcUrl, { method: 'POST',
+      response = await this.rpcFetch(this.rpcUrl, { method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'simulateTransaction',
           params: [wire, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true,

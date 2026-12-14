@@ -13,7 +13,7 @@ const QUOTES: Record<string, string> = {
 export const quoteSymbol = (mint: string | null | undefined) => (mint ? QUOTES[mint] : undefined)
 
 export function short(a: string | null | undefined, n = 4): string {
-  if (!a) return '—'
+  if (!a) return '-'
   return a.length > n * 2 + 3 ? `${a.slice(0, a.startsWith('0x') ? n + 2 : n)}…${a.slice(-n)}` : a
 }
 
@@ -28,7 +28,7 @@ export function ago(ts: number, now = Date.now()): string {
 }
 
 export function num(x: number | null | undefined, digits = 3): string {
-  if (x === null || x === undefined || !isFinite(x)) return '—'
+  if (x === null || x === undefined || !isFinite(x)) return '-'
   const a = Math.abs(x)
   if (a === 0) return '0'
   if (a >= 1e9) return (x / 1e9).toFixed(2) + 'B'
@@ -56,11 +56,136 @@ export function quoteLeg(e: FlowEvent): string | null {
 export const solanaExplorerAddr = (address: string) => `https://solscan.io/account/${address}`
 
 export const VENUE_LABEL: Record<string, string> = {
-  orca: 'Orca', 'raydium-clmm': 'Raydium CLMM', 'raydium-cpmm': 'Raydium CPMM', 'raydium-amm': 'Raydium AMM', 'raydium-launchlab': 'LaunchLab',
-  'meteora-dlmm': 'Meteora DLMM', 'meteora-damm': 'Meteora DAMM', 'meteora-damm-v2': 'Meteora DAMM v2', 'meteora-dbc': 'Meteora DBC',
-  pumpfun: 'pump.fun', pumpswap: 'PumpSwap', 'uniswap-v4': 'Uniswap v4', 'uniswap-v4-hook': 'v4 + hook', pons: 'Pons',
+  orca: 'Orca',
+  'orca-whirlpool': 'Orca',
+  'orca-swap-v2': 'Orca v2',
+  'raydium-clmm': 'Raydium CLMM',
+  'raydium-cpmm': 'Raydium CPMM',
+  'raydium-amm': 'Raydium AMM',
+  'raydium-amm-v4': 'Raydium v4',
+  'raydium-stable-amm': 'Raydium Stable',
+  'raydium-launchlab': 'LaunchLab',
+  'meteora-dlmm': 'Meteora DLMM',
+  'meteora-damm': 'Meteora DAMM',
+  'meteora-damm-v1': 'Meteora DAMM',
+  'meteora-damm-v2': 'Meteora DAMM v2',
+  'meteora-dbc': 'Meteora DBC',
+  'mercurial-stable': 'Mercurial',
+  pumpfun: 'pump.fun',
+  pumpswap: 'PumpSwap',
+  saros: 'Saros',
+  'saros-dlmm': 'Saros DLMM',
+  'saros-amm': 'Saros AMM',
+  byreal: 'Byreal',
+  'byreal-clmm': 'Byreal CLMM',
+  pancakeswap: 'PancakeSwap',
+  'pancakeswap-clmm': 'Pancake CLMM',
+  'pancakeswap-v3': 'Pancake v3',
+  fusionamm: 'FusionAMM',
+  'fusion-amm': 'FusionAMM',
+  heaven: 'Heaven',
+  vertigo: 'Vertigo',
+  stabble: 'Stabble',
+  'stabble-stable': 'Stabble Stable',
+  'stabble-weighted': 'Stabble Weighted',
+  lifinity: 'Lifinity',
+  'lifinity-v2': 'Lifinity v2',
+  manifest: 'Manifest',
+  humidifi: 'HumidiFi',
+  tessera: 'Tessera',
+  solfi: 'SolFi',
+  phoenix: 'Phoenix',
+  openbook: 'OpenBook',
+  'openbook-v2': 'OpenBook v2',
+  sanctum: 'Sanctum',
+  goosefx: 'GooseFX',
+  'goosefx-gamma': 'GooseFX Gamma',
+  fluxbeam: 'FluxBeam',
+  bonkswap: 'BonkSwap',
+  guacswap: 'GuacSwap',
+  aldrin: 'Aldrin',
+  'aldrin-v1': 'Aldrin v1',
+  'aldrin-v2': 'Aldrin v2',
+  saber: 'Saber',
+  cropper: 'Cropper',
+  'cropper-clmm': 'Cropper CLMM',
+  'cropper-amm': 'Cropper AMM',
+  'crema-clmm': 'Crema CLMM',
+  invariant: 'Invariant',
+  'kamino-liquidity': 'Kamino LP',
+  'spl-token-swap': 'SPL Swap',
+  dooar: 'DOOAR',
+  'step-swap': 'Step Swap',
+  'penguin-swap': 'Penguin',
+  boop: 'Boop',
+  boopfun: 'Boop',
+  believe: 'Believe',
+  moonshot: 'Moonshot',
+  sugar: 'Sugar',
+  'uniswap-v4': 'Uniswap v4',
+  'uniswap-v4-hook': 'v4 Hook',
+  pons: 'Pons',
 }
-export const venue = (v: string) => VENUE_LABEL[v] ?? v
+
+const UPPER_TOKENS = new Set(['amm', 'clmm', 'cpmm', 'dlmm', 'damm', 'dbc', 'lp', 'dex', 'sol', 'v1', 'v2', 'v3', 'v4'])
+export function venue(v: string): string {
+  if (!v) return 'DEX'
+  const key = v.toLowerCase()
+  if (VENUE_LABEL[key]) return VENUE_LABEL[key]
+  return v
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map(part => {
+      const lower = part.toLowerCase()
+      if (lower === 'v1' || lower === 'v2' || lower === 'v3' || lower === 'v4') return lower
+      if (UPPER_TOKENS.has(lower)) return lower.toUpperCase()
+      return lower.charAt(0).toUpperCase() + lower.slice(1)
+    })
+    .join(' ')
+}
+
+const VENUE_HUE: Record<string, number> = {
+  orca: 85,
+  'orca-whirlpool': 85,
+  'raydium-clmm': 295,
+  'raydium-cpmm': 285,
+  'raydium-amm': 275,
+  'raydium-amm-v4': 275,
+  'raydium-launchlab': 315,
+  'meteora-dlmm': 28,
+  'meteora-damm': 38,
+  'meteora-damm-v1': 38,
+  'meteora-damm-v2': 45,
+  'meteora-dbc': 18,
+  pumpswap: 158,
+  pumpfun: 145,
+  saros: 225,
+  'saros-dlmm': 230,
+  byreal: 255,
+  pancakeswap: 72,
+  'pancakeswap-v3': 72,
+  fusionamm: 195,
+  'fusion-amm': 195,
+  heaven: 210,
+  vertigo: 125,
+  stabble: 345,
+  lifinity: 330,
+  manifest: 175,
+  'uniswap-v4': 340,
+  'uniswap-v4-hook': 350,
+  pons: 118,
+}
+
+export function venueHue(v: string): number {
+  const key = (v || '').toLowerCase()
+  if (VENUE_HUE[key] !== undefined) return VENUE_HUE[key]
+  let hash = 2166136261
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return Math.abs(hash) % 360
+}
 
 // dollar size of an event's quote leg, from the server's marks
 export function usdOf(e: FlowEvent, prices?: Record<string, number>): number | null {
@@ -72,7 +197,7 @@ export function usdOf(e: FlowEvent, prices?: Record<string, number>): number | n
 }
 
 export function usd(x: number | null | undefined): string {
-  if (x === null || x === undefined || !isFinite(x)) return '—'
+  if (x === null || x === undefined || !isFinite(x)) return '-'
   const a = Math.abs(x)
   if (a >= 1e6) return '$' + (x / 1e6).toFixed(2) + 'M'
   if (a >= 1e4) return '$' + (x / 1e3).toFixed(1) + 'K'

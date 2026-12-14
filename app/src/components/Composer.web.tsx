@@ -11,6 +11,7 @@ import { Address, Badge, CallStatus, FailureNotice, Field, JsonView } from './Co
 import { InstructionForm, InstructionPicker, OptionsForm, ProgramField, instructionChoices } from './ComposerForms.web'
 import { AccountsTab, BatchTab, IdlTab, IntentTab, LandTab, SendTab, type TabProps } from './ComposerTabs.web'
 import { Icon, useToast } from './MarketUI.web'
+import IntercomposePanel from './IntercomposePanel.web'
 import '@/composer.css'
 
 export default function Composer() {
@@ -60,22 +61,21 @@ function Workspace() {
 
   return <div className="lq-page lq-composer-page"><div className="lq-page-inner">
     <header className="lq-page-heading">
-      <div><div className="lq-eyebrow">Solana / The Composer</div><h1>Compose any Solana transaction.</h1>
-        <p>Say what you want, or build an instruction from a program’s IDL. The Composer, a hosted service, returns an unsigned transaction for your wallet. Plans are ranked by whether they actually simulate against mainnet, and nothing is signed until you click and approve it.</p></div>
-      <div className="lq-page-heading-actions"><span className={`lq-composer-health ${health?.ok ? 'is-live' : health ? 'is-down' : ''}`} title={health?.note ?? ''}><i />{health ? health.ok ? `Service live${health.version ? ` · v${health.version}` : ''}` : 'Service unreachable' : 'Checking service…'}</span></div>
+      <div><div className="lq-eyebrow">FTL · ATOMIC LP-ZAP COMPOSER</div><h1>Composer.</h1></div>
+      <div className="lq-page-heading-actions"><span className={`lq-composer-health ${health?.ok ? 'is-live' : health ? 'is-down' : ''}`} title={health?.note ?? ''}><i />{health ? health.ok ? `LIVE${health.version ? ` · v${health.version}` : ''}` : 'OFFLINE' : 'SYNCING'}</span></div>
     </header>
 
     <section className="lq-composer-payer" aria-label="Payer">
       {wallet.address ? <>
-        <Icon name="wallet" size={16} /><span><small>Payer · {wallet.name ?? 'connected wallet'}</small><Address value={wallet.address} chars={6} /></span>
-        <p>Every builder uses this wallet as the payer. You approve each signature in the wallet.</p>
+        <Icon name="wallet" size={16} /><span><small>{wallet.name ?? 'Wallet'}</small><Address value={wallet.address} chars={6} /></span>
+        <span className="lq-disclosure-line"><b>1 bp lp-zap</b> (ETZVHj…AnQ) · Holosol RPC</span>
       </> : <>
-        <Field label="Preview payer" hint="Without a wallet you can preview for any address. Signing needs that wallet connected." error={state.payer && !isAddress(state.payer) ? 'Not a base58 address' : null}>
-          {id => <input id={id} value={state.payer} placeholder="Paste a wallet address to preview" spellCheck={false} autoComplete="off" onChange={event => patch({ payer: event.target.value.trim() })} />}
-        </Field>
-        <button type="button" className="lq-button lq-button-primary" onClick={wallet.connect}><Icon name="wallet" size={15} />Connect wallet</button>
+        <span className="lq-disclosure-line"><b>lp-zap v4 (ETZVHjJs)</b> · 1 bp · 0 custody · 1-tap browser wallet sign</span>
+        <button type="button" className="lq-button lq-button-primary" onClick={wallet.connect}><Icon name="wallet" size={15} />CONNECT WALLET</button>
       </>}
     </section>
+
+    <IntercomposePanel />
 
     <div className="lq-composer-tabs" role="tablist" aria-label="Composer tools">
       {TABS.map(tab => <button key={tab.value} type="button" role="tab" id={`composer-tab-${tab.value}`} aria-selected={state.tab === tab.value} aria-controls="composer-panel" className={state.tab === tab.value ? 'is-active' : ''} onClick={() => patch({ tab: tab.value })}>{tab.label}</button>)}
@@ -93,11 +93,10 @@ function Workspace() {
     </div>
 
     <footer className="lq-composer-linkbar">
-      <span><Icon name="external" size={13} />This tab, prefilled</span>
+      <span className="lq-disclosure-line"><b>1 bp lp-zap</b> · ETZVHj…AnQ · Holosol RPC</span>
       <button type="button" className="lq-button lq-button-sm" onClick={() => void copyLink(false)}><Icon name="copy" size={13} />Copy link</button>
-      <button type="button" className="lq-button lq-button-sm" onClick={() => void copyLink(true)}><Icon name="play" size={13} />Copy link that runs</button>
+      <button type="button" className="lq-button lq-button-sm" onClick={() => void copyLink(true)}><Icon name="play" size={13} />Copy autorun</button>
     </footer>
-    <p className="lq-composer-fineprint">The Composer engine is a hosted service at its own domain; this page calls it directly from your browser. It builds and simulates, and its /send only relays a transaction you already signed. Simulation uses current mainnet state, so a plan that simulates can still fail later if prices or accounts change.</p>
   </div></div>
 }
 

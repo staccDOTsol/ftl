@@ -14,7 +14,7 @@ export const SOL_MINT = 'So11111111111111111111111111111111111111112'
 export const CONSTANT_VENUES: ReadonlySet<string> = new Set(['pumpswap', 'raydium-cpmm', 'raydium-amm-v4', 'meteora-damm', 'meteora-damm-v2'])
 export const SPLASH_TICK_SPACING = 32896
 export const SPLIT_BUFFER_BPS = 50n
-export const ZAP_KEY = 'liquidityxyz.solana.zap.v1'
+export const ZAP_KEY = 'ftl.solana.zap.v1'
 export const KIND_LABEL: Record<PoolKind, string> = { constant: 'Constant product', splash: 'Splash pool', concentrated: 'Concentrated · auto range' }
 export const PREFERENCE_OPTIONS: { value: ZapPreference; label: string }[] = [{ value: 'auto', label: 'Auto' }, { value: 'constant', label: 'Constant' }, { value: 'splash', label: 'Splash' }, { value: 'concentrated', label: 'Concentrated' }]
 /** Venues whose positions only list per pool; the withdraw list reads those for the token's own pools. */

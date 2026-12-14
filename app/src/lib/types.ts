@@ -1,4 +1,4 @@
-// liquidityxyz (FTL: follow the liquidity). Wire types shared by the server and the app.
+// FTL (follow the liquidity, powered by HOLOSOL). Wire types shared by the server and the app.
 // The server is the only writer; the app treats every field as read-only.
 
 export type Chain = 'solana' | 'robinhood'
@@ -258,6 +258,20 @@ export interface Status {
   clients: number
   eventsStored: number
   prices?: Record<string, number>
+  venuesCount?: number
+  x402DynamicCount?: number
+  x402TotalCount?: number
+  rpcCostUsd?: number
+  liveRates?: { uptimeSec?: number; msgsPerHr?: number; eventsPerHr?: number; mibPerHr?: number; filterPrograms?: number }
+  feedbackLoop?: {
+    onchain: { slot: number | null; toroSolNavSol: number | null; hx402Mint: string; programId: string }
+    x402: { origin: string; priceUsd: number; rails: string[]; live402PerHr: number; activeEndpoints: number }
+    ui: { url: string; pulseUrl: string; paritySource: string }
+  }
+  parlay?: {
+    relevant?: { gameId: string; product: string; x402Endpoint: string; expectedValueBps?: number }
+    spotlight?: { gameId: string; product: string; x402Endpoint: string; expectedValueBps?: number }
+  }
   researchStream?: {
     connected: boolean
     trackedMints: number

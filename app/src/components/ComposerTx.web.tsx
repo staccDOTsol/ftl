@@ -8,6 +8,7 @@ import { decodeTransaction, encodeTransaction, solanaRpc } from '@/lib/solana'
 import { assertTransactionSignature, inspectTransaction, type WireTransaction } from '@/lib/solana-wire'
 import { requestWalletConnect, useWalletSelection, useWalletSession } from '@/lib/wallet-session'
 import { builtResultOf, composerRequest, failureOf, resolvedAccountsOf, signatureOf, solscanTx, summarizeSimulation, TX_STALE_MS, type BuiltResult, type BuiltTransaction, type ComposerFailure, type SimulationSummary } from '@/lib/composer'
+import { KNOWN_PROGRAMS } from '@/lib/known-programs'
 import { short } from '@/lib/format'
 import { useSolanaWallets, walletName, WalletSession, type SolanaSigner } from './SolanaWallet.web'
 import { Address, Badge, CopyButton, FailureNotice } from './ComposerUI.web'
@@ -98,31 +99,16 @@ interface Flow { phase: Phase; signature: string | null; detail: string | null; 
 const IDLE: Flow = { phase: 'idle', signature: null, detail: null, failure: null, rebuild: false }
 const PHASE_LABEL: Partial<Record<Phase, string>> = { checking: 'Checking the blockhash…', approve: 'Approve in your wallet…', sending: 'Sending through the Composer…', confirming: 'Confirming on Solana…' }
 
-// Names for programs liquidityxyz already recognizes. Anything else is shown as
-// unrecognized with links, so the person can look before approving.
-const KNOWN_PROGRAMS: Record<string, string> = {
-  '11111111111111111111111111111111': 'System', ComputeBudget111111111111111111111111111111: 'Compute budget',
-  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: 'SPL Token', TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: 'Token-2022',
-  ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: 'Associated token', MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr: 'Memo',
-  '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P': 'pump.fun', pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA: 'PumpSwap',
-  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8': 'Raydium AMM v4', CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C: 'Raydium CPMM',
-  CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK: 'Raydium CLMM', whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc: 'Orca Whirlpool',
-  LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo: 'Meteora DLMM', cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG: 'Meteora DAMM v2',
-  JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: 'Jupiter v6',
-}
-
-/** What a Composer-built transaction calls, said before the wallet is asked. */
 function ProgramsCalled({ programs, pasted = false }: { programs: string[]; pasted?: boolean }) {
   const unique = [...new Set(programs)]
   const unknown = unique.filter(program => !KNOWN_PROGRAMS[program])
   return <div className="lq-composer-calls">
-    <p>{pasted ? 'You pasted this transaction; it was not built here.' : 'Built by the Composer, a hosted service, for your wallet to sign.'} This transaction calls {unique.length} {unique.length === 1 ? 'program' : 'programs'}; any of them can call others:</p>
+    <p>{pasted ? 'Pasted tx · ' : ''}{unique.length} {unique.length === 1 ? 'program' : 'programs'} · {unknown.length === 0 ? 'all FTL verified' : `${unknown.length} unverified`} · sim != land guarantee</p>
     <ul>{unique.map(program => <li key={program}>
-      <strong>{KNOWN_PROGRAMS[program] ?? 'Not recognized by liquidityxyz'}</strong> <Address value={program} chars={5} />
-      {!KNOWN_PROGRAMS[program] ? <> · <a href={`/programs/${program}`}>Program frontier</a> · <a href={`https://solscan.io/account/${program}`} target="_blank" rel="noreferrer">Solscan</a></> : null}
+      <strong>{KNOWN_PROGRAMS[program] ? `✓ ${KNOWN_PROGRAMS[program]}` : 'Unverified program'}</strong> <Address value={program} chars={5} />
+      {!KNOWN_PROGRAMS[program] ? <> · <a href={`https://solscan.io/account/${program}`} target="_blank" rel="noreferrer">Solscan</a></> : null}
     </li>)}</ul>
-    {unknown.length ? <p className="lq-composer-warn">{unknown.length === 1 ? 'One program here is' : `${unknown.length} programs here are`} not one liquidityxyz recognizes. Instructions built from a learned interface carry opaque argument bytes. Check what you are calling before you approve.</p> : null}
-    <p>A clean simulation means it ran against current mainnet state. It does not guarantee the outcome when it lands.</p>
+    {unknown.length ? <p className="lq-composer-warn">{unknown.length} unverified program{unknown.length === 1 ? '' : 's'} · check before signing.</p> : null}
   </div>
 }
 
@@ -131,11 +117,14 @@ export function TxCard({ tx, blockhash, builtAt, title, onRebuild, rebuilding }:
   const toast = useToast()
   const now = useNow(1000)
   const [flow, setFlow] = useState<Flow>(IDLE)
+  const [receivedAt] = useState(() => Date.now())
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const decoded = useMemo(() => inspect(tx.transaction), [tx.transaction])
   const info = decoded.info
-  const age = builtAt ? Math.max(0, now - builtAt) : 0
+  const freshAt = builtAt && Math.abs(receivedAt - builtAt) < 15_000 ? builtAt : receivedAt
+  const age = Math.max(0, now - freshAt)
+  const stale = age > TX_STALE_MS
   const busy = ['checking', 'approve', 'sending', 'confirming'].includes(flow.phase)
   const done = ['confirmed', 'finalized'].includes(flow.phase)
   const payerMismatch = !!info && !!wallet.address && info.feePayer !== wallet.address
@@ -145,10 +134,22 @@ export function TxCard({ tx, blockhash, builtAt, title, onRebuild, rebuilding }:
     if (busy || !info || !decoded.bytes) return
     if (!wallet.address || !wallet.signer?.address) { wallet.connect(); return }
     const signer = wallet.signer, owner = signer.address!
-    if (info.feePayer !== owner) { setFlow({ ...IDLE, phase: 'error', detail: `Built for ${short(info.feePayer, 6)}, but the connected wallet is ${short(owner, 6)}. Rebuild it for your wallet.`, rebuild: true }); return }
-    if (otherSigners.length) { setFlow({ ...IDLE, phase: 'error', detail: `This transaction also needs signatures from ${otherSigners.map(key => short(key, 5)).join(', ')}. Only the payer’s wallet can sign here.` }); return }
+    if (info.feePayer !== owner) {
+      if (onRebuild) { onRebuild(); return }
+      setFlow({ ...IDLE, phase: 'error', detail: `Built for ${short(info.feePayer, 6)}, connected ${short(owner, 6)}. Rebuild.`, rebuild: true }); return
+    }
+    if (otherSigners.length) { setFlow({ ...IDLE, phase: 'error', detail: `Needs extra signers: ${otherSigners.map(key => short(key, 5)).join(', ')}.` }); return }
     setFlow({ ...IDLE, phase: 'checking' })
-    if (await blockhashLive(info.message) === false) { if (alive.current) setFlow({ ...IDLE, phase: 'expired', detail: 'Its blockhash expired before signing. Rebuild it — an expired transaction cannot be resent.', rebuild: true }); return }
+    if (stale || await blockhashLive(info.message) === false) {
+      if (onRebuild) {
+        if (alive.current) setFlow(IDLE)
+        toast('Refreshing blockhash…')
+        onRebuild()
+        return
+      }
+      if (alive.current) setFlow({ ...IDLE, phase: 'expired', detail: 'Blockhash expired. Rebuild before signing.', rebuild: true })
+      return
+    }
     let signed: Uint8Array
     try {
       if (alive.current) setFlow({ ...IDLE, phase: 'approve' })
@@ -189,15 +190,14 @@ export function TxCard({ tx, blockhash, builtAt, title, onRebuild, rebuilding }:
         {info ? <p>{info.version === 'legacy' ? 'Legacy' : `V${info.version}`} · {tx.bytes ?? decoded.bytes?.length ?? '?'} bytes · fee payer <Address value={info.feePayer} chars={5} /></p> : <p className="lq-composer-warn">{decoded.error}</p>}</div>
       <CopyButton text={tx.transaction} label="Copy unsigned transaction (base64)" done="Unsigned transaction copied" className="lq-button lq-button-sm">base64</CopyButton>
     </header>
-    {blockhash && builtAt ? <p className={`lq-composer-age ${age > TX_STALE_MS ? 'is-stale' : ''}`}><Icon name="clock" size={12} />Built {Math.floor(age / 1000)}s ago · blockhash {short(blockhash, 5)}{age > TX_STALE_MS ? ' · likely expired: rebuild before signing' : ''}</p> : null}
+    {blockhash ? <p className={`lq-composer-age ${stale ? 'is-stale' : ''}`}><Icon name="clock" size={12} />{Math.floor(age / 1000)}s · hash {short(blockhash, 5)}{stale ? ' · stale (auto-rebuilds on sign)' : ''}</p> : null}
     {info ? <ProgramsCalled programs={info.programs} /> : null}
-    {otherSigners.length ? <p className="lq-composer-warn">Needs {info!.requiredSignatures} signatures. Extra signers: {otherSigners.map(key => short(key, 5)).join(', ')}. The browser wallet can only provide the payer’s.</p> : null}
-    {payerMismatch ? <p className="lq-composer-warn">Built for {short(info!.feePayer, 6)}. Your connected wallet is {short(wallet.address!, 6)}, so this preview cannot be signed by it.</p> : null}
+    {otherSigners.length ? <p className="lq-composer-warn">Needs extra signers: {otherSigners.map(key => short(key, 5)).join(', ')}.</p> : null}
+    {payerMismatch ? <p className="lq-composer-warn">Preview built for {short(info!.feePayer, 5)} · connected {short(wallet.address!, 5)}.</p> : null}
     <div className="lq-composer-tx-actions">
-      {payerMismatch || flow.rebuild || age > TX_STALE_MS ? onRebuild ? <button type="button" className={`lq-button ${payerMismatch || flow.rebuild ? 'lq-button-primary' : ''}`} disabled={rebuilding || busy} onClick={onRebuild}><Icon name="refresh" size={14} />{rebuilding ? 'Rebuilding…' : payerMismatch ? 'Rebuild for your wallet' : 'Rebuild'}</button> : null : null}
+      {payerMismatch || flow.rebuild || stale ? onRebuild ? <button type="button" className={`lq-button ${payerMismatch || flow.rebuild ? 'lq-button-primary' : ''}`} disabled={rebuilding || busy} onClick={onRebuild}><Icon name="refresh" size={14} />{rebuilding ? 'Rebuilding…' : payerMismatch ? 'Rebuild for wallet' : 'Refresh hash'}</button> : null : null}
       {!payerMismatch && !done ? <button type="button" className="lq-button lq-button-primary" disabled={busy || !info || !!otherSigners.length} aria-busy={busy} onClick={() => void signAndSend()}>{busy ? <span className="lq-spinner" /> : <Icon name={wallet.address ? 'check' : 'wallet'} size={14} />}{label}</button> : null}
     </div>
-    {!wallet.address && !done ? <p className="lq-composer-hint">Previewing only. Connect the wallet that should pay; nothing is signed until you click and approve it.</p> : null}
     <FlowView flow={flow} onRecheck={() => void recheck()} onRebuild={onRebuild} />
   </div>
 }
@@ -237,7 +237,9 @@ export function BundleCard({ built, builtAt, onRebuild, rebuilding }: { built: B
   const [endpoint, setEndpoint] = useState(endpoints[0])
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  const age = Math.max(0, now - builtAt)
+  const [receivedAt] = useState(() => Date.now())
+  const freshAt = builtAt && Math.abs(receivedAt - builtAt) < 15_000 ? builtAt : receivedAt
+  const age = Math.max(0, now - freshAt)
   const next = signed.findIndex(item => !item)
   const mismatch = decoded.some(item => item.info && wallet.address && item.info.feePayer !== wallet.address)
   const foreign = decoded.flatMap(item => item.info ? item.info.signerKeys.filter(key => key !== item.info!.feePayer) : [])
@@ -398,7 +400,7 @@ export function BuiltView({ response, builtAt, onRebuild, rebuilding, title }: {
   return <div className="lq-composer-built">
     {record.simulation ? <SimulationView simulation={record.simulation} /> : built.mode !== 'none' ? <p className="lq-composer-hint">Not simulated. Turn on “Simulate against mainnet” to check it before signing.</p> : null}
     <AccountsView response={response} />
-    {built.mode === 'single' ? <TxCard tx={built.transactions[0]} blockhash={built.blockhash} builtAt={builtAt} title={title} onRebuild={onRebuild} rebuilding={rebuilding} /> : null}
+    {built.mode === 'single' ? <TxCard key={`${built.blockhash ?? ''}:${built.transactions[0].transaction.slice(0, 32)}`} tx={built.transactions[0]} blockhash={built.blockhash} builtAt={builtAt} title={title} onRebuild={onRebuild} rebuilding={rebuilding} /> : null}
     {built.mode === 'bundle' ? <BundleCard key={built.blockhash ?? builtAt} built={built} builtAt={builtAt} onRebuild={onRebuild} rebuilding={rebuilding} /> : null}
   </div>
 }

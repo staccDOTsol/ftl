@@ -8,7 +8,7 @@ import { Button, Screen, Txt } from '@/components/ui'
 // The Composer signs with browser wallets (wallet-standard, injected, Helius
 // embedded), which the native app does not carry. A deep link opened here is
 // handed to the web workspace with every prefilled parameter intact.
-const WEB = 'https://www.liquidityxyz.fun/composer'
+const WEB = 'https://ftl.holosol.xyz/composer'
 
 export default function ComposerNative() {
   const params = useLocalSearchParams<Record<string, string | string[]>>()

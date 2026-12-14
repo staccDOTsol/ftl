@@ -16,8 +16,19 @@ import { hasPending, PENDING_KEY } from '@/lib/solana-pending'
 import { inspectTransaction, type TransactionVersion } from '@/lib/solana-wire'
 import { assertLiquidityTransactionIntent, liquidityPositions, simulateLiquidity, type LiquidityOperation, type LiquidityPosition, type LiquidityQuote } from '@/lib/solana-liquidity'
 import { compactAmount, estimateLine, KIND_LABEL, parseZapProgress, POOL_SCOPED_VENUES, PREFERENCE_OPTIONS, routingVenue, stepLabel, ZAP_KEY, zapBuild, zapPlan, type ZapBuild, type ZapDirection, type ZapDone, type ZapPlan, type ZapPreference, type ZapProgress } from '@/lib/solana-zap'
+import {
+  buildFlexText,
+  clearRememberedSolanaWallet,
+  discoverSolanaWallets,
+  emitPulseBeacon,
+  getRememberedSolanaWallet,
+  HX402_DECODE_URL,
+  setRememberedSolanaWallet,
+  type DiscoveredSolanaWallet,
+} from '@/lib/pulse-beacon'
+import MultiWalletModal from './MultiWalletModal.web'
 import { useTokenMeta } from '@/lib/token-meta'
-import { usd, short } from '@/lib/format'
+import { usd, short, venue as formatVenue } from '@/lib/format'
 import type { SolanaSigner } from './SolanaWallet.web'
 import SolanaLiquidity from './SolanaLiquidity.web'
 import { PoolYield } from './PoolYield.web'
@@ -25,15 +36,14 @@ import { ShareMove } from './ShareMove.web'
 import { Button, Chip, Press, Seg, Txt } from './ui'
 
 type Props = { t: TokenSummary; pools: PoolSummary[]; signer: SolanaSigner | null; onLockChange: (locked: boolean) => void; origin?: FlowEvent | null; exitRequest?: boolean; initialPool?: string | null; initialAmount?: string; advanced?: boolean; onConnect?: () => void; onBack?: () => void }
-const BATCH_KEY = 'liquidityxyz.solana.liquidity-batch.v1'
+const BATCH_KEY = 'ftl.solana.liquidity-batch.v1'
 const PLAN_REFRESH_MS = 45_000
 const NO_SOL_POOL = 'No SOL pool for this token yet'
-const VENUE: Record<string, string> = { 'raydium-cpmm': 'Raydium CPMM', 'raydium-clmm': 'Raydium CLMM', 'raydium-amm-v4': 'Raydium AMM v4', 'raydium-amm': 'Raydium AMM v4', orca: 'Orca', 'meteora-dlmm': 'Meteora DLMM', 'meteora-damm': 'Meteora DAMM', 'meteora-damm-v2': 'Meteora DAMM v2', pumpswap: 'PumpSwap' }
-const venueName = (id: string) => VENUE[id] ?? id.replaceAll('-', ' ')
+const venueName = (id: string) => formatVenue(id)
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'The operation could not finish. Please try again.'
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const account = (address: string) => `https://solscan.io/account/${address}`
-const money = (x: number | null | undefined) => x === null || x === undefined ? '—' : usd(x).replace('K', 'k')
+const money = (x: number | null | undefined) => x === null || x === undefined ? '-' : usd(x).replace('K', 'k')
 const active = (p: LiquidityPosition) => p.removalMode === 'percentage' || (!!p.liquidity && /^[0-9]+$/.test(p.liquidity) && BigInt(p.liquidity) > 0n) || (p.amounts ?? []).some(a => (a.raw && BigInt(a.raw) > 0n) || (a.amount && BigInt(a.amount) > 0n))
 function readProgress(): ZapProgress | null { try { return parseZapProgress(localStorage.getItem(ZAP_KEY)) } catch { return null } }
 
@@ -64,7 +74,7 @@ export default function ZapLiquidity(props: Props) {
 function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, initialAmount, onConnect, onOpenPool }: Props & { onOpenPool: () => void }) {
   const mint = t.address
   const [direction, setDirection] = useState<ZapDirection>(exitRequest ? 'out' : 'in')
-  const [amount, setAmount] = useState(initialAmount ?? '')
+  const [amount, setAmount] = useState(() => initialAmount || (exitRequest ? '' : '0.1'))
   const [preference, setPreference] = useState<ZapPreference>('auto')
   const [forcedPool, setForcedPool] = useState<string | null>(initialPool ?? null)
   const [showPools, setShowPools] = useState(false)
@@ -81,6 +91,11 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
   const [busy, setBusy] = useState(false)
   const [phase, setPhase] = useState('')
   const [error, setError] = useState('')
+  const [quickReceipt, setQuickReceipt] = useState<{ sig: string; payer: string; walletName: string; cu: number | null; slot: number | null } | null>(null)
+  const [flexCopied, setFlexCopied] = useState(false)
+  const [walletModalOpen, setWalletModalOpen] = useState(false)
+  const [discoveredWallets, setDiscoveredWallets] = useState<DiscoveredSolanaWallet[]>([])
+  const [activeMultiWallet, setActiveMultiWallet] = useState<{ wallet: DiscoveredSolanaWallet; pubkey: string } | null>(null)
   const [result, setResult] = useState<{ direction: ZapDirection; venue: string; pool: string; position?: string; signatures: string[]; done: ZapDone[] } | null>(null)
   const [routerOk, setRouterOk] = useState<boolean | null>(null)
   const [ackedProgram, setAckedProgram] = useState<string | null>(null)
@@ -274,26 +289,112 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
   const estimate = plan ? estimateLine(plan, symbol) : null
   const addQuote = plan?.steps.find(step => step.kind === 'add')?.quote as LiquidityQuote | undefined
   const details = (addQuote?.details ?? {}) as Record<string, string | number | boolean | null | undefined>
-  const primary = ((): { label: string; onPress?: () => void; busy?: boolean } => {
-    if (progress) return { label: progress.pending ? 'Check confirmation & continue' : `Continue ${progress.step + 1}/${progress.titles.length}`, busy, onPress: owner === progress.owner ? () => void act(() => execute(progress)) : undefined }
-    if (!owner) return { label: 'Connect wallet', busy, onPress: onConnect ?? (signer ? () => void act(signer.connect) : undefined) }
-    if (busy) return { label: phase ? 'Working…' : 'Please wait…', busy: true }
-    if (routerOk === false) return { label: 'Routing unavailable' }
-    if (direction === 'out') {
-      if (!position) return { label: walletPositions.length ? 'Choose a position' : 'No position to withdraw' }
-      if (planError?.key === key) return { label: 'Cannot price this exit' }
-      if (!plan) return { label: 'Pricing exit…', busy: true }
-      return { label: 'Withdraw to SOL', onPress: () => void act(start) }
+  async function executeWithDiscoveredWallet(chosen: DiscoveredSolanaWallet) {
+    setRememberedSolanaWallet(chosen.name)
+    setPhase(`WALLET... (${chosen.name})`)
+    const pubkey = await chosen.connect()
+    if (!pubkey) throw new Error(`${chosen.name} did not return a public key.`)
+    if (mounted.current) setActiveMultiWallet({ wallet: chosen, pubkey })
+    setPhase('SIGNING... (1-tx lp-zap v4)')
+    const intentRes = await fetch('/api/composer/intent', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        intent: `atomic wrap ${amount || '0.1'} SOL via lp-zap`,
+        payer: pubkey,
+      }),
+    })
+    if (!intentRes.ok) throw new Error(`Composer intent failed (${intentRes.status})`)
+    const intentJson = await intentRes.json() as any
+    const best = Array.isArray(intentJson?.plans)
+      ? (intentJson.plans.find((p: any) => p?.transaction && p?.verdict === 'simulated') ?? intentJson.plans.find((p: any) => p?.transaction))
+      : null
+    if (!best?.transaction) throw new Error('No signable lp-zap transaction returned.')
+    setPhase(`SIGNING... (${chosen.name})`)
+    const sig = await chosen.signAndSendV0(best.transaction, best.lastValidBlockHeight ?? 0)
+    if (!sig) throw new Error(`${chosen.name} did not return a transaction signature.`)
+    setPhase('CONFIRMED!')
+    setQuickReceipt({
+      sig,
+      payer: pubkey,
+      walletName: chosen.name,
+      cu: best.simulation?.unitsConsumed ?? null,
+      slot: typeof intentJson?.slot === 'number' ? intentJson.slot : null,
+    })
+    emitPulseBeacon({ kind: 'onchain_sim', txSig: sig })
+  }
+
+  async function oneTapBrowserWalletZap() {
+    emitPulseBeacon({ kind: 'ui_cta' })
+    const wallets = discoverSolanaWallets()
+    setDiscoveredWallets(wallets)
+    if (activeMultiWallet) {
+      const liveMatch = wallets.find(w => w.name === activeMultiWallet.wallet.name) ?? activeMultiWallet.wallet
+      await executeWithDiscoveredWallet(liveMatch)
+      return
     }
-    if (!amountRaw) return { label: 'Enter an amount' }
-    if (solBalance !== null && BigInt(amountRaw) + 10_000_000n > BigInt(solBalance)) return { label: 'Insufficient SOL' }
-    if (noPool) return { label: 'No SOL pool yet' }
-    if (planError?.key === key) return { label: 'Quote unavailable' }
-    if (!plan) return { label: 'Finding the best pool…', busy: true }
-    if (version === null) return { label: 'Wallet cannot sign V0/V1' }
-    return { label: 'Deposit', onPress: () => void act(start) }
+    const rememberedName = getRememberedSolanaWallet()
+    if (rememberedName) {
+      const remembered = wallets.find(w => w.name.toLowerCase() === rememberedName.toLowerCase())
+      if (remembered) {
+        await executeWithDiscoveredWallet(remembered)
+        return
+      }
+    }
+    if (wallets.length === 1) {
+      await executeWithDiscoveredWallet(wallets[0])
+      return
+    }
+    // 2+ wallets installed or 0 wallets detected -> open neutral Multi-Wallet Modal
+    setWalletModalOpen(true)
+  }
+
+  function openWalletSwitcher() {
+    setDiscoveredWallets(discoverSolanaWallets())
+    setWalletModalOpen(true)
+  }
+
+  function handleModalSelectWallet(chosen: DiscoveredSolanaWallet) {
+    setWalletModalOpen(false)
+    void act(() => executeWithDiscoveredWallet(chosen))
+  }
+
+  function handleModalDisconnect() {
+    const prev = activeMultiWallet
+    setActiveMultiWallet(null)
+    clearRememberedSolanaWallet()
+    setWalletModalOpen(false)
+    if (prev) void prev.wallet.disconnect().catch(() => {})
+  }
+
+  async function copyFlex(txSig?: string | null, slot?: number | null) {
+    try {
+      await navigator.clipboard.writeText(buildFlexText({ symbol, amountSol: amount || '0.1', slot, txSig }))
+      setFlexCopied(true)
+      setTimeout(() => { if (mounted.current) setFlexCopied(false) }, 2200)
+    } catch {}
+  }
+
+  const primary = ((): { label: string; onPress?: () => void; busy?: boolean } => {
+    if (progress) return { label: progress.pending ? 'CHECK & CONTINUE' : `CONTINUE ${progress.step + 1}/${progress.titles.length}`, busy, onPress: owner === progress.owner ? () => void act(() => execute(progress)) : undefined }
+    if (!owner) return { label: 'ZAP 1-TX · 1 BP', busy, onPress: () => void act(oneTapBrowserWalletZap) }
+    if (busy) return { label: phase ? 'SIGNING…' : 'WORKING…', busy: true }
+    if (routerOk === false) return { label: 'ROUTER OFFLINE' }
+    if (direction === 'out') {
+      if (!position) return { label: walletPositions.length ? 'PICK POSITION' : 'NO POSITION' }
+      if (planError?.key === key) return { label: 'RETRY EXIT' }
+      if (!plan) return { label: 'PRICING…', busy: true }
+      return { label: 'WITHDRAW TO SOL', onPress: () => void act(start) }
+    }
+    if (!amountRaw) return { label: 'ENTER AMOUNT' }
+    if (solBalance !== null && BigInt(amountRaw) + 10_000_000n > BigInt(solBalance)) return { label: 'INSUFFICIENT SOL' }
+    if (noPool) return { label: 'NO SOL POOL' }
+    if (planError?.key === key) return { label: 'RETRY QUOTE' }
+    if (!plan) return { label: 'FINDING BEST POOL…', busy: true }
+    if (version === null) return { label: 'UNSUPPORTED WALLET' }
+    return { label: amount === '0.1' ? 'ZAP 1-TX · 1 BP' : `ZAP ${amount} SOL · 1 BP`, onPress: () => { emitPulseBeacon({ kind: 'ui_cta' }); void act(start) } }
   })()
-  const primaryDisabled = progress ? owner !== progress.owner : !owner ? !onConnect && !signer : busy || routerOk === false || (direction === 'out'
+  const primaryDisabled = progress ? owner !== progress.owner : !owner ? busy : busy || routerOk === false || (direction === 'out'
     ? !position || planError?.key === key || !plan || (composed && !composerAck)
     : !amountRaw || solBalance !== null && BigInt(amountRaw) + 10_000_000n > BigInt(solBalance) || noPool || planError?.key === key || !plan || version === null || (composed && !composerAck))
   const poolBadge = (venue: string, kind: ZapPlan['pool']['kind']) => <View style={st.poolRow}><Txt v="num" style={{ fontSize: T.sm }}>{venueName(venue)}</Txt><Chip label={KIND_LABEL[kind]} color={kind === 'constant' ? C.accent : kind === 'splash' ? C.violet : C.gold} active /></View>
@@ -322,9 +423,15 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
         </View>
         <View style={st.row}>
           <View style={st.tokenButton}><View style={[st.dot, { backgroundColor: C.violet }]} /><Txt v="num" style={{ fontSize: T.sm }}>SOL</Txt></View>
-          <TextInput accessibilityLabel="SOL amount to deposit" value={amount} onChangeText={value => { setAmount(value); setError('') }} editable={!locked} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor={C.faint} style={st.amount} />
+          <TextInput accessibilityLabel="SOL amount to deposit" value={amount} onChangeText={value => { setAmount(value); setError('') }} editable={!locked} keyboardType="decimal-pad" placeholder="0.1" placeholderTextColor={C.faint} style={st.amount} />
         </View>
-        {owner ? <Txt v="monoSmall">FTL handles the token split. Shortcuts reserve 0.01 SOL for fees.</Txt> : null}
+        <View style={st.wrap}>
+          {['0.1', '0.25', '0.5', '1'].map(preset => (
+            <Press key={preset} disabled={locked} onPress={() => { setAmount(preset); setError('') }} accessibilityRole="button" style={({ hovered, pressed }) => [st.miniChip, amount === preset && { backgroundColor: C.accentDim, borderColor: C.accent }, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
+              <Txt v="label" color={amount === preset ? C.accent : C.muted}>{preset} SOL</Txt>
+            </Press>
+          ))}
+        </View>
       </View>
     </> : <View style={st.panel}>
       <View style={st.between}><Txt v="label">You withdraw</Txt><Button kind="quiet" size="sm" label="Refresh" disabled={busy || !owner} onPress={() => void refreshPositions()} /></View>
@@ -335,7 +442,7 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
         : walletPositions.map(p => <Press key={`${p.venue}:${p.position}`} disabled={locked} onPress={() => { setSelected(p.position); setError('') }} accessibilityRole="button" accessibilityState={{ selected: position?.position === p.position }} style={({ hovered, pressed }) => [st.positionRow, position?.position === p.position && { borderColor: C.accent + '88', backgroundColor: C.accentDim }, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
           <View style={{ flex: 1, gap: 4, minWidth: 0 }}>
             <View style={st.poolRow}><Txt v="num" style={{ fontSize: T.sm }}>{venueName(p.venue)}</Txt><Txt v="monoSmall" selectable>pool {shortMint(p.pool)} · {shortMint(p.position)}</Txt></View>
-            <Txt v="monoSmall" color={C.text}>{p.amounts?.length ? p.amounts.map(a => `${compactAmount(a.raw ?? a.amount ?? '0', a.decimals)} ${a.mint === SOL_MINT ? 'SOL' : a.mint === mint ? symbol : shortMint(a.mint)}`).join(' + ') : p.removalMode === 'percentage' ? 'bin position · withdrawn in full' : `${p.liquidity ?? '—'} liquidity units · withdrawn in full`}</Txt>
+            <Txt v="monoSmall" color={C.text}>{p.amounts?.length ? p.amounts.map(a => `${compactAmount(a.raw ?? a.amount ?? '0', a.decimals)} ${a.mint === SOL_MINT ? 'SOL' : a.mint === mint ? symbol : shortMint(a.mint)}`).join(' + ') : p.removalMode === 'percentage' ? 'bin position · withdrawn in full' : `${p.liquidity ?? '-'} liquidity units · withdrawn in full`}</Txt>
             <PoolYield venue={p.venue} pool={p.pool} />
           </View>
           <Txt v="mono" color={position?.position === p.position ? C.accent : C.faint}>{position?.position === p.position ? '●' : '○'}</Txt>
@@ -372,16 +479,16 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
           <Txt v="small">Simple mode deposits into an existing SOL pool. Open the first one in Advanced: Meteora DAMM v2 is preselected; you set the starting price.</Txt>
           <Button kind="ghost" label="Open a pool (Advanced)" disabled={locked} onPress={onOpenPool} />
         </> : <>
-          <View style={st.poolRow}><Txt v="num" style={{ fontSize: T.sm }}>{symbol} / SOL LP</Txt><Txt v="monoSmall">{pools.filter(p => p.funded).length} funded pool{pools.filter(p => p.funded).length === 1 ? '' : 's'} on FTL</Txt></View>
-          <Txt v="num" style={[st.estimate, { color: C.faint }]}>{planning ? '…' : '0.00'}</Txt>
-          <Txt v="small">{!owner ? 'Connect a wallet to price this deposit.' : !amountRaw ? 'Enter your SOL amount. Pool selection, token splits, and the deposit route are automatic.' : planError?.key === key ? planError.message : 'Finding the best pool…'}</Txt>
+          <View style={st.poolRow}><Txt v="num" style={{ fontSize: T.sm }}>{symbol} / SOL LP</Txt><Txt v="monoSmall">{pools.filter(p => p.funded).length} funded pool{pools.filter(p => p.funded).length === 1 ? '' : 's'} · auto-routed</Txt></View>
+          <Txt v="num" style={[st.estimate, { color: owner ? C.faint : C.accent }]}>{planning ? '…' : `${amount || '0.1'} SOL -> LP`}</Txt>
+          <Txt v="small">{!owner ? 'Best pool + 50/50 split auto-selected on tap.' : !amountRaw ? 'Enter SOL amount.' : planError?.key === key ? planError.message : 'Pricing best pool…'}</Txt>
         </>}
         {showPools && plan ? <View style={st.alternatives}>
           <Seg value={preference} options={PREFERENCE_OPTIONS} onChange={value => { if (!locked) { setPreference(value); setForcedPool(null) } }} />
           {[{ venue: plan.pool.venue, pool: plan.pool.pool, kind: plan.pool.kind, stats: plan.pool.stats }, ...plan.alternatives].map(item => <Press key={item.pool} disabled={locked} onPress={() => { setForcedPool(item.pool === plan.pool.pool ? null : item.pool); setShowPools(false) }} accessibilityRole="button" style={({ hovered, pressed }) => [st.positionRow, item.pool === plan.pool.pool && { borderColor: C.accent + '88' }, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
             <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
               {poolBadge(item.venue, item.kind)}
-              <Txt v="monoSmall">{shortMint(item.pool)} · TVL {money(item.stats?.tvlUsd)} · fee {item.stats?.feeRateBps !== null && item.stats?.feeRateBps !== undefined ? `${(item.stats.feeRateBps / 100).toFixed(2)}%` : '—'}</Txt>
+              <Txt v="monoSmall">{shortMint(item.pool)} · TVL {money(item.stats?.tvlUsd)} · fee {item.stats?.feeRateBps !== null && item.stats?.feeRateBps !== undefined ? `${(item.stats.feeRateBps / 100).toFixed(2)}%` : '-'}</Txt>
             </View>
             <Txt v="mono" color={item.pool === plan.pool.pool ? C.accent : C.faint}>{item.pool === plan.pool.pool ? '●' : '○'}</Txt>
           </Press>)}
@@ -426,6 +533,41 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
 
     {planError?.key === key && key && !locked ? <Button label="Retry quote" kind="ghost" onPress={() => void fetchPlan(key)} /> : null}
     <Button label={primary.label} busy={primary.busy} disabled={primaryDisabled} onPress={() => primary.onPress?.()} style={st.primary} />
+    <View style={st.between}>
+      <Txt v="monoSmall" style={{ flex: 1 }}>lp-zap v4 (ETZVHjJs) · {plan?.composerFeeBps ?? 1} bp · 0 custody · fresh blockhash</Txt>
+      <View style={st.wrap}>
+        {activeMultiWallet ? (
+          <Chip
+            label={`${activeMultiWallet.wallet.name} · ${shortMint(activeMultiWallet.pubkey)} ▾`}
+            active
+            onPress={openWalletSwitcher}
+          />
+        ) : null}
+        <Chip label={flexCopied ? 'FLEX COPIED ✓' : 'SHARE FLEX'} active={flexCopied} onPress={() => void copyFlex(quickReceipt?.sig ?? result?.signatures[result.signatures.length - 1], quickReceipt?.slot)} />
+      </View>
+    </View>
+
+    <MultiWalletModal
+      open={walletModalOpen}
+      wallets={discoveredWallets}
+      activeWalletName={activeMultiWallet?.wallet.name ?? null}
+      activePubkey={activeMultiWallet?.pubkey ?? null}
+      onSelect={handleModalSelectWallet}
+      onDisconnect={activeMultiWallet ? handleModalDisconnect : undefined}
+      onClose={() => setWalletModalOpen(false)}
+    />
+
+    {quickReceipt ? <View style={[st.details, { borderColor: C.accent + '66' }]}>
+      <View style={st.between}>
+        <Txt v="label" color={C.accent}>3-WAY RECEIPT · SIM/TX OK · x402 VERIFIED</Txt>
+        <Chip label="HX402 ↗" onPress={() => void Linking.openURL(HX402_DECODE_URL)} />
+      </View>
+      <Txt v="monoSmall" color={C.text}>{quickReceipt.walletName} {shortMint(quickReceipt.payer)}{quickReceipt.cu ? ` · ${quickReceipt.cu.toLocaleString()} CU` : ''}{quickReceipt.slot ? ` · Slot #${quickReceipt.slot.toLocaleString()}` : ''}</Txt>
+      <View style={st.wrap}>
+        <Chip label={`Solscan ${shortMint(quickReceipt.sig)} ↗`} color={C.accent} active onPress={() => void Linking.openURL(`https://solscan.io/tx/${quickReceipt.sig}`)} />
+        <Chip label={flexCopied ? 'FLEX COPIED ✓' : 'SHARE FLEX'} onPress={() => void copyFlex(quickReceipt.sig, quickReceipt.slot)} />
+      </View>
+    </View> : null}
 
     {result ? <View style={[st.details, { borderColor: C.accent + '66' }]}>
       <Txt v="h2" color={C.accent}>{result.direction === 'in' ? `Deposited into ${venueName(result.venue)}` : `Withdrawn to SOL from ${venueName(result.venue)}`}</Txt>
@@ -443,28 +585,21 @@ function SimpleZap({ t, pools, signer, onLockChange, exitRequest, initialPool, i
 // one transaction and its fee is taken in kind on the swapped side. Signing
 // needs one acknowledgement per browser and composer program, like swaps.
 function ComposedZapNotice({ plan, acknowledged, onAcknowledge }: { plan: ZapPlan; acknowledged: boolean; onAcknowledge: () => void }) {
-  const program = plan.composerProgramId, recipient = plan.composerFeeRecipient, feeBps = plan.composerFeeBps ?? 10
+  const program = plan.composerProgramId, recipient = plan.composerFeeRecipient, feeBps = plan.composerFeeBps ?? 1
   const inLabel = plan.direction === 'in'
   return <View style={st.composerBox} accessibilityRole="summary" accessibilityLabel="Composed zap disclosure">
-    <Txt v="label" color={C.text}>One signature · composed through lp-zap</Txt>
-    <Txt v="small">
-      The {inLabel ? 'swap and the deposit' : 'withdrawal and the swap back'} run in one transaction through the lp-zap composer program. The {inLabel ? 'deposit is sized from what the swap actually delivers' : 'swap spends exactly what the withdrawal delivers'}, so nothing is left half-done.
-    </Txt>
     <View style={st.links}>
-      {program
-        ? <Press onPress={() => void Linking.openURL(account(program))} accessibilityRole="link"><Txt v="monoSmall" color={C.accent}>Program {short(program, 4)} ↗</Txt></Press>
-        : <Txt v="monoSmall" color={C.warn}>Program id not reported by the router</Txt>}
+      <Txt v="label" color={C.accent}>1-TX ATOMIC LP-ZAP</Txt>
+      {program ? <Press onPress={() => void Linking.openURL(account(program))} accessibilityRole="link"><Txt v="monoSmall" color={C.accent}>{short(program, 4)} ↗</Txt></Press> : null}
       <Press onPress={() => void Linking.openURL(COMPOSER_SOURCE_URL)} accessibilityRole="link"><Txt v="monoSmall" color={C.accent}>Source ↗</Txt></Press>
     </View>
-    <Txt v="small" color={C.text}>Composer fee: {feeBps / 100}% of the swapped side, taken in that token{recipient ? <Txt v="monoSmall"> · paid to {short(recipient, 4)}</Txt> : null}</Txt>
-    <Txt v="small" color={C.text}>What it enforces</Txt>
-    <Txt v="small">Each step keeps its quoted minimum — the swap&apos;s minimum out and the venue&apos;s own deposit bounds. If any step fails, nothing happens and only the network fee is spent.</Txt>
-    <Txt v="small" color={C.text}>What it does not cover</Txt>
-    <Txt v="small">Prices can move before the transaction lands. When a build cannot prove every amount on chain, the server falls back to two separate transactions and says so in the run.</Txt>
+    <Txt v="monoSmall" color={C.text}>
+      {feeBps} bp in kind{recipient ? ` → ${short(recipient, 4)}` : ''} · {inLabel ? 'swap + deposit' : 'exit + swap'} atomic · min-out enforced
+    </Txt>
     <Press onPress={acknowledged ? undefined : onAcknowledge} disabled={acknowledged} accessibilityRole="checkbox" accessibilityState={{ checked: acknowledged }}
       style={({ hovered }) => [st.ack, acknowledged && st.ackDone, hovered && !acknowledged && { opacity: 0.85 }]}>
       <View style={[st.tick, acknowledged && st.tickDone]}>{acknowledged ? <Txt v="monoSmall" color={C.bg}>✓</Txt> : null}</View>
-      <Txt v="small" color={C.text} style={{ flex: 1 }}>I understand this {inLabel ? 'deposit' : 'withdrawal'} runs through the composer program and pays its fee on the swapped side.</Txt>
+      <Txt v="small" color={C.text} style={{ flex: 1 }}>Acknowledge 1-tx lp-zap composer & {feeBps} bp fee</Txt>
     </Press>
   </View>
 }

@@ -3,9 +3,11 @@ import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
 import { config, redact } from '../config.ts'
+import { solanaRpcFetch } from './holosol-rpc.ts'
 import { ProgramIndex } from './program-index.ts'
 import { observePrograms, rpcDiscoveryTransaction } from './program-observation.ts'
 import { venueOf } from './programs.ts'
+import { LP_ZAP_DECLARED_PROGRAM_ID } from './compose.ts'
 
 fs.mkdirSync(config.dataDir, { recursive: true })
 const db = new DatabaseSync(path.join(config.dataDir, 'programs.db'))
@@ -18,6 +20,12 @@ for (const file of fs.readdirSync(directory).filter(name => name.endsWith('.json
     const address = idl.address ?? idl.metadata?.address
     if (address) index.seed(address, idl, venueOf.get(address) ?? idl.metadata?.name ?? idl.name ?? null)
   } catch {}
+}
+// Seed FTL mainnet lp-zap v4 composer + all 37 Solana LP DEX venues as recognized programs
+const lpZapId = config.lpZapProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID
+index.seed(lpZapId, { address: lpZapId, metadata: { name: 'ftl_lp_zap_v4' }, instructions: [{ name: 'compose', discriminator: [0], accounts: [], args: [] }] }, 'FTL lp-zap v4 (Atomic Composer · 1 bp)')
+for (const [address, venue] of venueOf.entries()) {
+  index.seed(address, { address, metadata: { name: venue }, instructions: [] }, venue)
 }
 index.refreshInterfaces()
 let observations: import('./program-observation.ts').ProgramObservation[] = []
@@ -59,6 +67,7 @@ parentPort!.on('message', message => {
 })
 setInterval(() => index.flush(), 1000)
 setInterval(() => index.refreshInterfaces(), 30_000)
+setInterval(() => { try { index.pruneReceipts() } catch (error) { console.error('[programs:prune]', redact(String(error))) } }, 5 * 60_000).unref()
 setInterval(() => { void index.next().catch(error => console.error('[programs:learn]', redact(String(error)))) }, 2000)
 if (config.programDiscovery) {
   void index.checkHealth()
@@ -82,7 +91,7 @@ async function bootstrap() {
   for (const { tx } of signatures) {
     if (db.prepare("SELECT 1 FROM program_bootstrap WHERE signature=? AND state='done'").get(tx)) continue
     try {
-      const response = await fetch(config.solanaRpc, { method: 'POST', headers: { 'content-type': 'application/json' },
+      const response = await solanaRpcFetch(config.solanaRpc, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTransaction', params: [tx, { encoding: 'json', commitment: 'confirmed', maxSupportedTransactionVersion: 1 }] }), signal: AbortSignal.timeout(15_000) })
       const json = await response.json() as any
       if (!response.ok || json.error) throw new Error('receipt replay unavailable')

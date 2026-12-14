@@ -14,6 +14,7 @@ import { QUOTES, bus, setTokenMeta } from './hub.ts'
 import { recordKnownTokenProgram } from './solana/holders.ts'
 import { httpImage, parseDasAsset } from './solana/token-meta.ts'
 import { createBackgroundRpc } from './solana/rpc-resilience.ts'
+import { solanaDasFetch } from './solana/holosol-rpc.ts'
 import type { Chain, TokenMeta } from '../../shared/types.ts'
 
 const METAPLEX = 'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s'
@@ -51,7 +52,7 @@ function metadataRpcBudget() {
 // bounded backoff, and stop for 30 s after any 429 instead of hammering.
 export const META_RPC_CONCURRENCY = 2
 export const META_RPC_COOLDOWN_MS = 30_000
-const metaRpc = createBackgroundRpc({ concurrency: META_RPC_CONCURRENCY, cooldownMs: META_RPC_COOLDOWN_MS })
+const metaRpc = createBackgroundRpc({ concurrency: META_RPC_CONCURRENCY, cooldownMs: META_RPC_COOLDOWN_MS, fetch: solanaDasFetch })
 
 async function solRpc(method: string, params: unknown): Promise<any> {
   const { budgetKey, used, limit } = metadataRpcBudget()
@@ -261,7 +262,7 @@ async function flush() {
     }
   } finally { flushing = false }
 }
-setInterval(() => void flush(), 1000).unref()
+setInterval(() => { flush().catch(() => {}) }, 1000).unref()
 
 // launches name themselves from their args; their image comes from the metadata uri
 const uriQueue: { chain: Chain; token: string; uri: string }[] = []

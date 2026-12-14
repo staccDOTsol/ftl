@@ -13,6 +13,7 @@ import bs58 from 'bs58'
 import Client, { CommitmentLevel, SlotStatus, type SubscribeRequest, SubscribeUpdate } from '@triton-one/yellowstone-grpc'
 import * as grpc from '@grpc/grpc-js'
 import * as protoLoader from '@grpc/proto-loader'
+import { WebSocket } from 'ws'
 import { config, redact } from '../config.ts'
 import type { RawEvent } from '../hub.ts'
 import { decode, parseWire, type NIx, type NTx, type TokenBal } from './decode.ts'
@@ -21,6 +22,7 @@ import { extractSwap, looksLikeSwap, supportsQuoteMint, type SwapObservation, ty
 import { StreamPayloadBudget, type PayloadBudgetStatus } from './stream-budget.ts'
 import type { Lane } from '../../../shared/types.ts'
 import { observePrograms, type ProgramObservation } from './program-observation.ts'
+import { isHolosolUrl, solanaRpcFetch } from './holosol-rpc.ts'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -92,6 +94,161 @@ export function toNTx(sig: Uint8Array, slot: number, message: any, loadedW: Uint
     tx.lamports = { pre: (meta.preBalances ?? []).map((x: string) => BigInt(x)), post: (meta.postBalances ?? []).map((x: string) => BigInt(x)), fee: BigInt(meta.fee ?? 0) }
   }
   return tx
+}
+
+const programIdSet = new Set(programIds)
+function interestingJson(keys: string[], ixs: { programIdIndex: number; data: string }[], includeSwaps = false): boolean {
+  for (const ix of ixs) {
+    const p = keys[ix.programIdIndex]
+    if (!p || !programIdSet.has(p)) continue
+    let data: Uint8Array
+    try { data = bs58.decode(ix.data) } catch { continue }
+    if (lookup(p, data) || (includeSwaps && looksLikeSwap(p, data))) return true
+  }
+  return false
+}
+
+export function jsonTxToNTx(sig: string, slot: number, txObj: any, allInstructions = false): NTx | null {
+  const message = txObj?.transaction?.message
+  const meta = txObj?.meta ?? null
+  if (!message || !Array.isArray(message.accountKeys)) return null
+  const loadedW: string[] = Array.isArray(meta?.loadedAddresses?.writable) ? meta.loadedAddresses.writable : []
+  const loadedR: string[] = Array.isArray(meta?.loadedAddresses?.readonly) ? meta.loadedAddresses.readonly : []
+  const keys: string[] = [...message.accountKeys, ...loadedW, ...loadedR]
+  const top: any[] = Array.isArray(message.instructions) ? message.instructions : []
+  const inner: { idx: number; ixs: any[] }[] = (meta?.innerInstructions ?? []).map((g: any) => ({ idx: g.index, ixs: g.instructions ?? [] }))
+  const includeSwaps = !!meta && [...(meta.preTokenBalances ?? []), ...(meta.postTokenBalances ?? [])]
+    .some((b: any) => supportsQuoteMint(b.mint))
+  if (!allInstructions && !interestingJson(keys, top, includeSwaps) && !inner.some(g => interestingJson(keys, g.ixs, includeSwaps))) return null
+  const ixs: NIx[] = []
+  const decodeData = (d: unknown): Uint8Array => {
+    if (typeof d !== 'string' || !d) return new Uint8Array(0)
+    try { return bs58.decode(d) } catch { return new Uint8Array(0) }
+  }
+  top.forEach((ix: any, i: number) => ixs.push({ prog: keys[ix.programIdIndex], accts: Array.isArray(ix.accounts) ? ix.accounts : [], data: decodeData(ix.data), n: String(i), stackHeight: ix.stackHeight ?? undefined }))
+  for (const g of inner) g.ixs.forEach((ix: any, j: number) => ixs.push({ prog: keys[ix.programIdIndex], accts: Array.isArray(ix.accounts) ? ix.accounts : [], data: decodeData(ix.data), n: `${g.idx}.${j}`, stackHeight: ix.stackHeight ?? undefined }))
+  const rawVer = txObj?.version
+  const version: 'legacy' | 0 | 1 = rawVer === 1 ? 1 : rawVer === 0 ? 0 : 'legacy'
+  const tx: NTx = { sig, slot, keys, ixs, version }
+  if (Array.isArray(message.addressTableLookups) && message.addressTableLookups.length)
+    tx.lookups = message.addressTableLookups.map((l: any) => l.accountKey).filter(Boolean)
+  const header = message.header
+  if (header) tx.keyFlags = keys.map((_, i) => ({ signer: i < header.numRequiredSignatures,
+    writable: i < header.numRequiredSignatures ? i < header.numRequiredSignatures - header.numReadonlySignedAccounts
+      : i < message.accountKeys.length ? i < message.accountKeys.length - header.numReadonlyUnsignedAccounts
+        : i < message.accountKeys.length + loadedW.length }))
+  if (meta) {
+    tx.failed = !!meta.err
+    const bal = (arr: any[]): TokenBal[] => (arr ?? []).map(b => ({ idx: b.accountIndex, mint: b.mint, owner: b.owner ?? '', amount: BigInt(b.uiTokenAmount?.amount ?? '0'), decimals: b.uiTokenAmount?.decimals ?? 0 }))
+    tx.pre = bal(meta.preTokenBalances)
+    tx.post = bal(meta.postTokenBalances)
+    tx.lamports = { pre: (meta.preBalances ?? []).map((x: number | string) => BigInt(x)), post: (meta.postBalances ?? []).map((x: number | string) => BigInt(x)), fee: BigInt(meta.fee ?? 0) }
+  }
+  return tx
+}
+
+export function wsTransactionLane(l: Lane, wssUrl: string, token?: string) {
+  const ls = lane('solana', l, true)
+  ls.configuredStreams = 1
+  let budget: StreamPayloadBudget | null = null
+  try { budget = new StreamPayloadBudget(config.dataDir, l, config.yellowstoneMaxPayloadBytesPerHour) } catch {}
+  if (budget) Object.assign(ls, budget.status())
+  let sessionBytes = 0
+  let sessionSamples = 0
+  let attempt = 0
+  const run = async () => {
+    try {
+      const headers: Record<string, string> = {
+        'User-Agent': 'ftl-revive/1 (stacc-fleet)',
+      }
+      if (token && isHolosolUrl(wssUrl)) {
+        headers.Authorization = `Bearer ${token}`
+        headers['X-Holosol-App'] = 'ftl'
+      }
+      const ws = new WebSocket(wssUrl, Object.keys(headers).length ? { headers } : undefined)
+      let ping: NodeJS.Timeout | undefined
+      let lastPulse = 0
+      const subscribe = (programs: string[]) => {
+        ws.send(JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'transactionSubscribe',
+          params: [
+            { vote: false, failed: false, accountInclude: programs },
+            { commitment: 'processed', encoding: 'json', transactionDetails: 'full', maxSupportedTransactionVersion: 0 },
+          ],
+        }))
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'slotSubscribe' }))
+        ls.filterPrograms = programs.length
+      }
+      await new Promise<void>((resolve) => {
+        ws.on('open', () => {
+          const programs = l === 'geyser-primary' ? primaryPrograms : programIds
+          subscribe(programs)
+          sink.stream({ t: 'open', lane: l, ts: Date.now() })
+          ls.connected = true
+          ls.activeStreams = 1
+          ls.reason = undefined
+          attempt = 0
+          console.log(`[sol:${l}:ws] subscribed (${ls.filterPrograms} programs)`)
+          ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.ping() }, 20_000)
+        })
+        ws.on('message', (raw: Buffer) => {
+          const rawBytes = Buffer.isBuffer(raw) ? raw.length : Buffer.byteLength(String(raw))
+          const now = Date.now()
+          sessionBytes += rawBytes
+          sessionSamples++
+          ls.estimatedPayloadBytes = sessionBytes
+          ls.payloadSamples = sessionSamples
+          if (budget) {
+            try { Object.assign(ls, budget.observe(rawBytes, now)) } catch {}
+          }
+          let msg: any
+          try { msg = JSON.parse(raw.toString('utf8')) } catch { return }
+          if (msg.error) {
+            console.error(`[sol:${l}:ws] rpc error`, redact(JSON.stringify(msg.error)))
+            return
+          }
+          if (msg.method === 'slotNotification') {
+            const slot = Number(msg.params?.result?.slot)
+            if (Number.isSafeInteger(slot) && slot >= 0) {
+              ls.lastMsgTs = now
+              if (l === 'geyser-primary') {
+                ls.lastDataTs = now
+                if (ls.lastSlot === undefined || slot > ls.lastSlot) ls.lastSlot = slot
+              }
+            }
+            return
+          }
+          if (msg.method !== 'transactionNotification') return
+          ls.msgs++
+          ls.lastMsgTs = now
+          if (l === 'geyser-primary') ls.lastDataTs = now
+          if (now - lastPulse >= 5_000) {
+            lastPulse = now
+            sink.stream({ t: 'pulse', lane: l, ts: now })
+          }
+          const res = msg.params?.result
+          if (!res?.signature || !res?.transaction) return
+          const slot = Number(res.slot)
+          if (l === 'geyser-primary' && Number.isSafeInteger(slot) && slot >= 0 && (ls.lastSlot === undefined || slot > ls.lastSlot))
+            ls.lastSlot = slot
+          try {
+            emit(jsonTxToNTx(res.signature, slot, res.transaction, config.programDiscovery), l, 'confirmed')
+          } catch (e) { console.error(`[sol:${l}:ws] decode`, String(e)) }
+        })
+        ws.on('error', (e: any) => { console.error(`[sol:${l}:ws] error`, redact(String(e?.message ?? e))); resolve() })
+        ws.on('close', () => resolve())
+      })
+      if (ping) clearInterval(ping)
+      try { ws.terminate() } catch {}
+      sink.stream({ t: 'close', lane: l, ts: Date.now() })
+    } catch (e: any) {
+      console.error(`[sol:${l}:ws] connect`, redact(String(e?.message ?? e)))
+    }
+    ls.connected = false
+    ls.activeStreams = 0
+    setTimeout(run, Math.min(30_000, 500 * 2 ** attempt++))
+  }
+  void run()
 }
 
 function emit(tx: NTx | null, l: Lane, stage: 'pending' | 'confirmed', bankId?: string | null) {
@@ -247,7 +404,13 @@ export function geyserLane(l: Lane, url: string, token: string) {
       try { budget.flush() } catch (e) { budgetFailed = true; ls.reason = `stream budget state unavailable: ${String(e).slice(0, 100)}` }
     } catch (e: any) {
       if (l === 'geyser-primary') primaryFilterWrite = undefined
-      console.error(`[sol:${l}] connect`, redact(String(e?.message ?? e)))
+      const msg = redact(String(e?.message ?? e))
+      console.error(`[sol:${l}] connect`, msg)
+      if (l === 'geyser-primary' && config.solanaWss && /unsupported plan|permission|failed to open subscribe/i.test(msg)) {
+        console.warn(`[sol:${l}] Yellowstone gRPC rejected; switching to Holosol WSS transactionSubscribe`)
+        wsTransactionLane(l, config.solanaWss, config.holosolFleetToken)
+        return
+      }
     }
     ls.connected = false
     ls.activeStreams = 0
@@ -314,7 +477,7 @@ async function fetchAlt(table: string) {
   if (!config.solanaRpc || altInflight.has(table) || (altRetryAt.get(table) ?? 0) > Date.now()) return
   altInflight.add(table)
   try {
-    const r = await fetch(config.solanaRpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAccountInfo', params: [table, { encoding: 'base64', commitment: 'processed' }] }), signal: AbortSignal.timeout(8_000) })
+    const r = await solanaRpcFetch(config.solanaRpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAccountInfo', params: [table, { encoding: 'base64', commitment: 'processed' }] }), signal: AbortSignal.timeout(8_000) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const j = await r.json() as any
     const data = j?.result?.value?.data?.[0]
@@ -457,9 +620,9 @@ export function startSolana(ingest: (r: RawEvent) => void, setLane: (l: Lane, en
       console.warn(`[sol:${kind}] worker exited ${code}, restarting`); setTimeout(() => spawn(kind), 2000)
     })
   }
-  if (config.yellowstoneGrpcUrl && config.yellowstoneXToken) spawn('geyser-primary')
+  if ((config.yellowstoneGrpcUrl && config.yellowstoneXToken) || config.solanaWss) spawn('geyser-primary')
   else {
-    setLane('geyser-primary', false, 'YELLOWSTONE_GRPC_URL / YELLOWSTONE_X_TOKEN not set')
+    setLane('geyser-primary', false, 'YELLOWSTONE_GRPC_URL / YELLOWSTONE_X_TOKEN / SOLANA_WSS_URL not set')
     reportPrimary(false, 'primary provider is not configured')
   }
 

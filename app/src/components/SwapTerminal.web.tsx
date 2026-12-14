@@ -49,7 +49,7 @@ function withMeta(token: Token, meta: TokenMetaMap): Token {
   const image = token.image ?? record.image ?? undefined
   return symbol === token.symbol && name === token.name && image === token.image ? token : { ...token, symbol, name, image }
 }
-const LIQUIDITY_BATCH_KEY = 'liquidityxyz.solana.liquidity-batch.v1'
+const LIQUIDITY_BATCH_KEY = 'ftl.solana.liquidity-batch.v1'
 const priceImpact = (value: string | null) => value === null || !Number.isFinite(Number(value)) ? 'n/a' : `${Number(value).toFixed(2)}%`
 
 // Pushes the live signer up to the terminal without remounting its form, and
@@ -81,7 +81,7 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
 
   const [inputChoice, setInput] = useState<Token>(() => tokenOf(initial.inputMint))
   const [outputChoice, setOutput] = useState<Token | null>(() => initial.outputMint ? tokenOf(initial.outputMint) : null)
-  const [amount, setAmount] = useState(initial.amount)
+  const [amount, setAmount] = useState(() => initial.amount || (initial.inputMint === SOL_MINT && initial.outputMint ? '0.1' : ''))
   const [slippageBps, setSlippageBps] = useState(50)
   const [customBps, setCustomBps] = useState('')
   const [settings, setSettings] = useState(false)
@@ -99,7 +99,7 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<PendingSwap | null>(null)
-  const [routerMessage, setRouterMessage] = useState('Checking route service…')
+  const [routerMessage, setRouterMessage] = useState('Holosol RPC')
   const seq = useRef(0)
   const operation = useRef(false)
   const mounted = useRef(true)
@@ -139,8 +139,8 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
   useEffect(() => {
     let alive = true
     void getRouterStatus().then(status => {
-      if (alive) setRouterMessage(status.configured === false || status.available === false || status.status !== 'ok' ? (status.message || 'Route service is unavailable.') : 'Direct routes · quote before signing')
-    }).catch(() => { if (alive) setRouterMessage('Route service is reconnecting. You can retry a quote.') })
+      if (alive) setRouterMessage(status.configured === false || status.available === false || status.status !== 'ok' ? (status.message || 'Router unavailable') : 'Holosol RPC')
+    }).catch(() => { if (alive) setRouterMessage('Router reconnecting') })
     return () => { alive = false }
   }, [])
   // Deep-linked and pasted mints arrive as bare addresses; the metadata endpoint
@@ -315,17 +315,17 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
     if (phase === 'approve') return { label: 'Approve in wallet…', busy: true }
     if (phase === 'submitting') return { label: 'Submitting…', busy: true }
     if (phase === 'confirming') return { label: 'Confirming…', busy: true }
-    if (!output) return { label: 'Choose a token', enabled: true, onPress: () => setPicker('out') }
-    if (!amountRaw) return { label: 'Enter an amount' }
-    if (!wallet) return { label: 'Connect wallet', enabled: true, onPress: () => setWalletModal(true) }
-    if (!address) return { label: 'Connect wallet', enabled: true, busy, onPress: () => void act(async () => { await signerRef.current?.connect() }) }
-    if (inputBalance !== null && BigInt(amountRaw) > BigInt(inputBalance)) return { label: 'Insufficient balance' }
-    if (quoteError) return { label: quoteError.status === 404 ? 'No route' : 'Quote unavailable' }
-    if (!quote || quoting && !fresh) return { label: 'Fetching route…', busy: true }
-    if (wallet.version === null) return { label: 'Wallet cannot sign V0/V1' }
-    if (composedRoute && !composerAck) return { label: 'Review the composed route above' }
-    if (decodedRoute && !decodedAck) return { label: 'Review the decoded route above' }
-    return { label: 'Swap', enabled: true, onPress: () => void act(swap) }
+    if (!output) return { label: 'PICK TOKEN', enabled: true, onPress: () => setPicker('out') }
+    if (!amountRaw) return { label: 'ENTER AMOUNT' }
+    if (!wallet) return { label: 'CONNECT', enabled: true, onPress: () => setWalletModal(true) }
+    if (!address) return { label: 'CONNECT', enabled: true, busy, onPress: () => void act(async () => { await signerRef.current?.connect() }) }
+    if (inputBalance !== null && BigInt(amountRaw) > BigInt(inputBalance)) return { label: 'INSUFFICIENT BALANCE' }
+    if (quoteError) return { label: quoteError.status === 404 ? 'NO ROUTE' : 'RETRY QUOTE' }
+    if (!quote || quoting && !fresh) return { label: 'QUOTING…', busy: true }
+    if (wallet.version === null) return { label: 'UNSUPPORTED WALLET' }
+    if (composedRoute && !composerAck) return { label: 'ACK LP-ZAP ABOVE' }
+    if (decodedRoute && !decodedAck) return { label: 'ACK ROUTE ABOVE' }
+    return { label: `SWAP ${amount} ${input.symbol}`, enabled: true, onPress: () => void act(swap) }
   })()
   const resolved = pending && pending.state !== 'pending' ? pending : null
   const composedFee = quote ? composerFeeLabel(quote.response) : null
@@ -337,7 +337,7 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
 
   return <View style={st.card}>
     <View style={st.header}>
-      <Txt v="h1">{mode === 'liquidity' ? 'Earn' : 'Trade'}</Txt>
+      <Txt v="h1">{mode === 'liquidity' ? 'Zap' : 'Swap'}</Txt>
       <View style={st.headerRight}>
         {mode === 'swap' ? <Press onPress={() => setSettings(value => !value)} accessibilityRole="button" accessibilityLabel="Swap settings" hitSlop={6} style={({ hovered, pressed }) => [st.icon, settings && { borderColor: C.accent + '88', backgroundColor: C.accentDim }, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
           <Icon name="settings" size={18} />
@@ -357,7 +357,7 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
     {selected && walletName(selected, wallets) ? <WalletSession selected={selected} wallets={wallets} onBack={leaveWallet} embeddedTitle={null}>
       {(signer, name) => <SignerBridge signer={signer} name={name} onSigner={onSigner} onError={setError} />}
     </WalletSession> : null}
-    <Seg value={mode} options={[{ value: 'swap', label: 'Trade' }, { value: 'liquidity', label: 'Earn' }]} onChange={value => { if (!locked) { setMode(value); setError(null); onModeChange?.({ ...initial, mode: value, inputMint, outputMint, amount, pool: outputMint === initial.outputMint ? initial.pool : null, action: outputMint === initial.outputMint ? initial.action : null }) } }} />
+    <Seg value={mode} options={[{ value: 'liquidity', label: 'Zap LP' }, { value: 'swap', label: 'Swap' }]} onChange={value => { if (!locked) { setMode(value); setError(null); onModeChange?.({ ...initial, mode: value, inputMint, outputMint, amount, pool: outputMint === initial.outputMint ? initial.pool : null, action: outputMint === initial.outputMint ? initial.action : null }) } }} />
     {mode === 'liquidity' ? <>
       <LiquidityPane token={output} pool={outputMint === initial.outputMint ? initial.pool : null} action={outputMint === initial.outputMint ? initial.action : null} advanced={initial.advanced} depositAmount={inputMint === SOL_MINT ? amount : ''} signer={signer} meta={meta} locked={locked} onLockChange={setLiquidityLocked} onPickToken={() => setPicker('out')} onConnect={() => wallet ? void act(async () => { await signerRef.current?.connect() }) : setWalletModal(true)} />
       {error ? <Txt v="small" color={C.warn}>{error}</Txt> : null}
@@ -387,9 +387,15 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
       </View>
       <View style={st.row}>
         <TokenButton token={input} disabled={locked} onPress={() => setPicker('in')} />
-        <TextInput accessibilityLabel="Amount to pay" value={amount} onChangeText={editAmount} editable={!locked} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor={C.faint} style={st.amount} />
+        <TextInput accessibilityLabel="Amount to pay" value={amount} onChangeText={editAmount} editable={!locked} keyboardType="decimal-pad" placeholder="0.25" placeholderTextColor={C.faint} style={st.amount} />
       </View>
-      {inputMint === SOL_MINT && address ? <Txt v="monoSmall">HALF and MAX leave 0.01 SOL for fees and rent.</Txt> : null}
+      {inputMint === SOL_MINT ? <View style={st.wrap}>
+        {['0.1', '0.25', '0.5', '1'].map(preset => (
+          <Press key={preset} disabled={locked} onPress={() => editAmount(preset)} accessibilityRole="button" style={({ hovered, pressed }) => [st.miniChip, amount === preset && { backgroundColor: C.accentDim, borderColor: C.accent }, hovered && { backgroundColor: C.hover }, pressed && { opacity: 0.7 }]}>
+            <Txt v="label" color={amount === preset ? C.accent : C.muted}>{preset} SOL</Txt>
+          </Press>
+        ))}
+      </View> : null}
     </View>
 
     <View style={st.flipRow}>
@@ -459,13 +465,13 @@ export default function SwapTerminal({ initial, onModeChange }: { initial: SwapL
     </View> : null}
 
     {!resolved ? <Button label={primary.label} busy={primary.busy} disabled={primaryDisabled} onPress={() => primary.onPress?.()} style={st.primary} /> : null}
-    <Txt v="monoSmall" style={{ textAlign: 'center' }}>{routerMessage}</Txt>
+    <Txt v="monoSmall" style={{ textAlign: 'center' }}>{composedFee ? '1 bp lp-zap' : '0 bp direct'} · {formatBps(slippageBps)} slip · {routerMessage}</Txt>
     </> : null}
 
     {walletModal ? <Dialog title="Connect a wallet" onClose={() => setWalletModal(false)}>
         <View style={{ gap: 14 }}>
           <WalletPicker wallets={wallets} onSelect={chooseWallet} />
-          {!wallets.standard.length && !wallets.injected.length ? <Txt v="small">No browser wallet detected. Install Phantom or Solflare, or use the embedded wallet.</Txt> : null}
+          {!wallets.standard.length && !wallets.injected.length ? <Txt v="small">No browser wallet detected. Install Backpack, Solflare, Phantom, or Jupiter, or use the embedded wallet.</Txt> : null}
           <Txt v="small">Your trading wallet is separate from your profile key.</Txt>
         </View>
     </Dialog> : null}

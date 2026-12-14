@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.ts",
     "dev": "node --env-file-if-exists=.env --watch src/index.ts",
-    "test": "node --test test/"
+    "test": "node --test 'test/*.test.ts'"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.14.0",

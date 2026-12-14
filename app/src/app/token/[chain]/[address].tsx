@@ -71,7 +71,7 @@ export default function TokenScreen() {
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
         <View style={{ padding: 16, gap: 12 }}>
           <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
-            <TokenAvatar image={t.image || (officialToken ? 'https://www.liquidityxyz.fun/liquidityxyz-token.png' : undefined)} label={label} size={64} chain={t.chain} />
+            <TokenAvatar image={t.image || (officialToken ? 'https://ftl.holosol.xyz/ftl-token.png' : undefined)} label={label} size={64} chain={t.chain} />
             <View style={{ flex: 1, gap: 2 }}>
               <Txt v="title" numberOfLines={1}>{label}</Txt>
               {t.name ? <Txt v="small" numberOfLines={1}>{t.name}</Txt> : null}

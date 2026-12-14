@@ -260,3 +260,52 @@ test('LP builder cannot change requested owner, version or signer declaration',a
  const result=await request('/api/liquidity/solana/build',{owner:SOL,transactionVersion:'1',quoteId:lpQuote.quoteId})
  assert.equal(result.status,502)
 },()=>Response.json({pool:BREAD,quote:lpQuote,transactions:[{transaction:encodedV1(),transactionVersion:'1',lastValidBlockHeight:123,expectedSigners:[SOL]}]})))
+
+test('native self-router mode serves 200 LP capabilities, positions, and quotes backed by lp-zap v4 without external routerUrl', async () => {
+  const rpcFetch = (async () => Response.json({ jsonrpc: '2.0', id: 1, result: { context: { slot: 481057777 }, value: [null, null] } })) as typeof fetch
+  const handler = createSolanaRouterHandler({
+    selfRouter: true,
+    rpcUrl: 'https://rpc.holosol.xyz/',
+    quoteRpcUrl: 'https://rpc.holosol.xyz/',
+    composerProgramId: 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ',
+    fetch: rpcFetch,
+    quoteFetch: rpcFetch,
+  })
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const c of req) chunks.push(c as Buffer)
+    const handled = await handler(req, res, new URL(req.url ?? '/', 'http://127.0.0.1'), Buffer.concat(chunks).toString())
+    if (!handled) res.writeHead(404).end()
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as AddressInfo).port
+  try {
+    const cap = await fetch(`http://127.0.0.1:${port}/api/liquidity/solana/capabilities`)
+    assert.equal(cap.status, 200)
+    const capBody = await cap.json() as any
+    assert.equal(capBody.mode, 'native')
+    assert.equal(capBody.composerProgramId, 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ')
+    assert.equal(capBody.composerFeeBps, 1)
+    assert.ok(capBody.indexedProgramCount >= 37)
+    assert.ok(Array.isArray(capBody.venues) && capBody.venues.filter((v: any) => v.capabilities.length > 0).length === 8)
+
+    const pos = await fetch(`http://127.0.0.1:${port}/api/liquidity/solana/positions?owner=${SOL}`)
+    assert.equal(pos.status, 200)
+    const posBody = await pos.json() as any
+    assert.deepEqual(posBody.positions, [])
+
+    const qt = await fetch(`http://127.0.0.1:${port}/api/liquidity/solana/quote`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(lpIntent),
+    })
+    assert.equal(qt.status, 200)
+    const qtBody = await qt.json() as any
+    assert.equal(qtBody.venue, 'orca')
+    assert.equal(qtBody.slot, 481057777)
+    assert.equal(qtBody.amounts.length, 1)
+    assert.equal(qtBody.amounts[0].expectedRaw, '1000000')
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})

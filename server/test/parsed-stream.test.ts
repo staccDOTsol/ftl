@@ -12,7 +12,7 @@ test('catalog selection retains raw fallback for unsupported programs and names'
   const dbc = programIds.find(p => [...specs.get(p)!.values()].some(s => s.name === 'initialize_virtual_pool_with_token2022_transfer_hook'))!
   catalog.get(dbc)!.instructions = catalog.get(dbc)!.instructions.filter(n => n !== 'initialize_virtual_pool_with_token2022_transfer_hook')
   const selected = selectParsedPrograms(catalog)
-  assert.equal(selected.selected.length, 10)
+  assert.equal(selected.selected.length, programIds.length - 1)
   assert.deepEqual(new Set(selected.fallback), new Set([RAYDIUM_AMM_V4, dbc]))
   assert.deepEqual(selected.missing[dbc], ['initialize_virtual_pool_with_token2022_transfer_hook'])
 })

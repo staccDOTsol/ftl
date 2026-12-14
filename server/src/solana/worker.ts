@@ -2,7 +2,7 @@
 // off the main thread, which only sees the handful of events that matched.
 import { parentPort, workerData } from 'node:worker_threads'
 import { config } from '../config.ts'
-import { deshredLane, geyserLane, preconfsLanes, setGeyserPrimaryPrograms, setSink, type LaneStats } from './lanes.ts'
+import { deshredLane, geyserLane, preconfsLanes, setGeyserPrimaryPrograms, setSink, wsTransactionLane, type LaneStats } from './lanes.ts'
 import type { SwapObservation } from './swaps.ts'
 import type { RawEvent } from '../hub.ts'
 import type { Lane } from '../../../shared/types.ts'
@@ -30,7 +30,12 @@ parentPort!.on('message', (m: any) => {
 if (kind === 'geyser-primary') {
   setGeyserPrimaryPrograms(workerData.programs)
   parentPort!.postMessage({ t: 'filter-ack', programs: workerData.programs.length })
-  geyserLane('geyser-primary', config.yellowstoneGrpcUrl!, config.yellowstoneXToken!)
+  if (config.solanaStreamTransport === 'ws' && config.solanaWss)
+    wsTransactionLane('geyser-primary', config.solanaWss, config.holosolFleetToken)
+  else if (config.yellowstoneGrpcUrl && config.yellowstoneXToken)
+    geyserLane('geyser-primary', config.yellowstoneGrpcUrl, config.yellowstoneXToken)
+  else if (config.solanaWss)
+    wsTransactionLane('geyser-primary', config.solanaWss, config.holosolFleetToken)
 }
 else if (kind === 'geyser') geyserLane('geyser', config.tritonGrpcUrl!, config.tritonXToken!)
 else if (kind === 'geyser-drpc') geyserLane('geyser-drpc', config.drpcGeyserUrl!, config.drpcKey!)

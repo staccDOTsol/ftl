@@ -45,7 +45,7 @@ export default function Root() {
         contentStyle: { backgroundColor: C.bg },
         headerBackButtonDisplayMode: 'minimal',
       }}>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'liquidityxyz' }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'FTL' }} />
         <Stack.Screen name="token/[chain]/[address]" options={{ title: 'Token' }} />
         <Stack.Screen name="holdings" options={{ title: 'What can I do' }} />
         <Stack.Screen name="swap" options={{ title: 'Swap' }} />

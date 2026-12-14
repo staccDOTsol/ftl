@@ -1,0 +1,10 @@
+{
+  "name": "FTL",
+  "symbol": "FTL",
+  "description": "FTL powered by HOLOSOL: live Solana and Robinhood Chain LP firehose, 1-tx atomic lp-zap, and direct DEX routing.",
+  "image": "https://ftl.holosol.xyz/ftl-token.png",
+  "external_url": "https://ftl.holosol.xyz/",
+  "chain": "Robinhood Chain",
+  "chain_id": 4663,
+  "contract_address": "0xb051d6c1feb3e43b67a0a2b2aa7e0caa536614c4"
+}

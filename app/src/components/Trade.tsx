@@ -214,7 +214,7 @@ function RobinhoodBuy({ t, trapAddrs }: { t: TokenSummary; trapAddrs: Set<string
           </View>
         </>
       ) : (
-        <Button label="Open FTL web trade" onPress={() => void open(`https://${process.env.EXPO_PUBLIC_WEB_HOST ?? 'liquidityxyz.fun'}/token/robinhood/${t.address}`)} />
+        <Button label="Open FTL web trade" onPress={() => void open(`https://${process.env.EXPO_PUBLIC_WEB_HOST ?? 'ftl.holosol.xyz'}/token/robinhood/${t.address}`)} />
       )}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         <Chip label="pools.xyz" onPress={() => open(`https://pools.xyz/t/robinhood/${t.address}`)} />

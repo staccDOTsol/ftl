@@ -3,13 +3,12 @@
 import { useEffect, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { C } from '@/theme'
-import { usd } from '@/lib/format'
+import { usd, venue as venueLabel } from '@/lib/format'
 import { aprLabel, estimateShare, poolStats, type PoolStats } from '@/lib/solana-liquidity'
 import { Chip, Txt } from './ui'
 
 export { aprLabel, estimateShare }
 const REFRESH_MS = 60_000
-const sourceName = (stats: PoolStats) => stats.venue.split('-')[0]
 const money = (x: number | null) => (x === null ? '—' : usd(x).replace('K', 'k'))
 
 export function PoolYield({ venue, pool, depositUsd }: { venue: string; pool: string; depositUsd?: number }) {
@@ -24,19 +23,20 @@ export function PoolYield({ venue, pool, depositUsd }: { venue: string; pool: st
     return () => { alive = false; clearInterval(timer) }
   }, [venue, pool])
 
-  if (stats === undefined) return <Txt v="monoSmall">loading yield…</Txt>
+  if (stats === undefined) return <Txt v="monoSmall">…</Txt>
   const label = aprLabel(stats)
-  if (!stats || !label) return <Txt v="monoSmall" color={C.faint}>Yield data unavailable</Txt>
+  if (!stats || !label) return null
   const apr = stats.totalApr ?? stats.feeApr ?? 0
   const yearly = depositUsd !== undefined ? estimateShare(stats, depositUsd) : null
+  const feesPerHr = stats.fees24hUsd !== null ? stats.fees24hUsd / 24 : null
   return (
     <View style={s.wrap}>
       <View style={s.row}>
         <Txt v="num" color={apr > 0 ? C.accent : C.muted}>{label}</Txt>
-        <Txt v="monoSmall">fees {money(stats.fees24hUsd)}/24h · TVL {money(stats.tvlUsd)} · vol {money(stats.volume24hUsd)}</Txt>
-        <Chip label={`via ${sourceName(stats)}`} color={C.faint} />
+        <Txt v="monoSmall">{feesPerHr !== null ? `${money(feesPerHr)}/hr · ` : ''}TVL {money(stats.tvlUsd)} · 24h {money(stats.volume24hUsd)}</Txt>
+        <Chip label={venueLabel(stats.venue)} color={C.faint} />
       </View>
-      {yearly !== null ? <Txt v="monoSmall" color={C.muted}>≈ {money(yearly)}/yr at today’s volume</Txt> : null}
+      {yearly !== null ? <Txt v="monoSmall" color={C.accent}>≈ {money(yearly)}/yr</Txt> : null}
     </View>
   )
 }

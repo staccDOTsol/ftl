@@ -7,7 +7,9 @@ import {
   typeLabel, type AnchorIdl, type BatchState, type BatchStep, type ComposerState, type IntentPlan, type IntentResponse, type LearnedIdl, type YoloAttempt, type YoloResponse,
 } from '@/lib/composer'
 import { useComposerCall, useProgramInterface, useRecipes, type RecipesResponse } from '@/lib/use-composer'
+import { useLiveResource } from '@/lib/use-live-resource'
 import { short } from '@/lib/format'
+import type { TokenSummary } from '@/lib/types'
 import { BuiltView, PastedTxCard, SimulationView } from './ComposerTx.web'
 import { Address, Badge, CallStatus, CopyButton, downloadText, FailureNotice, Field, JsonView, LinesInput } from './ComposerUI.web'
 import { AccountInput, InterfaceStatus, JsonTextEditor, OptionsForm, ProgramField } from './ComposerForms.web'
@@ -39,43 +41,65 @@ function Verbatim({ value }: { value: unknown }) {
 
 // --------------------------------------------------------------- intent ----
 
-const EXAMPLES = ['buy 0.01 SOL of <mint>', 'wrap 0.05 SOL into wSOL', 'send 0.001 SOL to <address>', 'create my token account for <mint>']
+const PREVIEW_PAYER = 'vvr9PcwwFFgnmdZu3cPXTFtxNULFPScYJ7eTd1VdTuv'
 
 export function IntentTab({ state, patch, payer, autorun, onAutoran }: TabProps) {
   const call = useComposerCall<IntentResponse & YoloResponse>()
   const [kind, setKind] = useState<'intent' | 'yolo'>('intent')
-  function run() {
+  const hot = useLiveResource<TokenSummary[]>('/api/tokens/hot?chain=solana&hours=12&limit=6', 60_000)
+  const hottest = useMemo(() => hot.data?.find(t => t.fundedPools > 0 && !t.flags.includes('honeypot_fee')) ?? hot.data?.[0] ?? null, [hot.data])
+  const recipes = useMemo(() => {
+    const mint = hottest?.address ?? 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+    const sym = hottest?.symbol || 'USDC'
+    return [
+      { label: `ZAP 0.25 SOL → ${sym} LP`, intent: `zap 0.25 SOL into ${mint} LP` },
+      { label: `SWAP 0.25 SOL → ${sym}`, intent: `swap 0.25 SOL to ${mint}` },
+      { label: '2-HOP SOL → USDC', intent: 'swap 0.25 SOL to EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
+      { label: 'WRAP 0.25 SOL', intent: 'wrap 0.25 SOL into wSOL' },
+    ]
+  }, [hottest])
+
+  const effectiveIntent = state.intent.trim() || recipes[0].intent
+  const effectivePayer = payer ?? PREVIEW_PAYER
+
+  function run(overrideIntent?: string) {
+    const nextState = { ...state, intent: (overrideIntent ?? effectiveIntent).trim() }
+    if (!state.intent.trim()) patch({ intent: nextState.intent })
     let body: Record<string, unknown>
-    try { body = state.yolo ? yoloBody(state, payer) : intentBody(state, payer) } catch (error) { call.fail(error); return }
-    setKind(state.yolo ? 'yolo' : 'intent')
-    void call.run(signal => composerRequest<IntentResponse & YoloResponse>(state.yolo ? '/yolo' : '/intent', body, signal), body)
+    try { body = nextState.yolo ? yoloBody(nextState, effectivePayer) : intentBody(nextState, effectivePayer) } catch (error) { call.fail(error); return }
+    setKind(nextState.yolo ? 'yolo' : 'intent')
+    void call.run(signal => composerRequest<IntentResponse & YoloResponse>(nextState.yolo ? '/yolo' : '/intent', body, signal), body)
   }
   const autoRun = useEffectEvent(() => { onAutoran(); run() })
   useEffect(() => { if (!autorun) return; const timer = setTimeout(autoRun, 0); return () => clearTimeout(timer) }, [autorun])
   const yoloHint = (key: keyof typeof YOLO_LIMITS, unit: string) => `Up to ${YOLO_LIMITS[key].toLocaleString()} ${unit}`
   return <div className="lq-composer-grid-2">
-    <Panel title="Say what you want" caption="Plain language in, unsigned transactions out. Plans are ranked by whether they actually simulate against mainnet."
-      actions={<><PayerHint payer={payer} /><button type="button" className="lq-button lq-button-primary" disabled={!payer || !state.intent.trim() || call.status === 'running'} onClick={run}>{state.yolo ? 'Build & repair' : 'Compose plans'}<Icon name="arrow" size={14} /></button></>}>
-      <Field label="Intent" hint="Name mints, pools or accounts directly when you know them; the planner cannot derive what it cannot see." wide>
-        {id => <textarea id={id} rows={4} value={state.intent} placeholder="buy 0.01 SOL of 9xYz…pump" onChange={event => patch({ intent: event.target.value })} onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); run() } }} />}
+    <Panel title="1-Tap Atomic Recipe"
+      actions={<><span className="lq-composer-hint">1 bp lp-zap · Holosol RPC</span><button type="button" className="lq-button lq-button-primary" disabled={call.status === 'running'} onClick={() => run()}>{payer ? 'SIMULATE & EXECUTE' : 'SIMULATE ATOMIC'}<Icon name="arrow" size={14} /></button></>}>
+      <div className="lq-composer-chips" aria-label="1-tap recipes">{recipes.map(recipe => <button type="button" key={recipe.label} className={`lq-composer-chip ${effectiveIntent === recipe.intent ? 'is-active' : ''}`} onClick={() => { patch({ intent: recipe.intent }); run(recipe.intent) }}>{recipe.label}</button>)}</div>
+      <Field label="Intent" wide>
+        {id => <textarea id={id} rows={3} value={state.intent || recipes[0].intent} placeholder={recipes[0].intent} onChange={event => patch({ intent: event.target.value })} onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); run() } }} />}
       </Field>
-      <div className="lq-composer-chips" aria-label="Examples">{EXAMPLES.map(example => <button type="button" key={example} className="lq-composer-chip" onClick={() => patch({ intent: example })}>{example}</button>)}</div>
-      <label className="lq-composer-switch"><input type="checkbox" role="switch" checked={state.yolo} onChange={event => patch({ yolo: event.target.checked })} /><span><strong>Repair until it simulates</strong><small>Builds one transaction, simulates it, and repairs it from the simulation errors until it works or the budget runs out. Shows every attempt.</small></span></label>
-      <div className="lq-composer-fields is-compact">
-        {!state.yolo ? <Field label="Plans">{id => <select id={id} value={state.maxPlans} onChange={event => patch({ maxPlans: Number(event.target.value) })}>{Array.from({ length: MAX_PLANS }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}</select>}</Field> : <>
-          <Field label="Max attempts" hint={yoloHint('maxAttempts', 'attempts')}>{id => <input id={id} inputMode="numeric" value={state.maxAttempts} placeholder="service default" onChange={event => patch({ maxAttempts: event.target.value.replace(/\D/g, '') })} />}</Field>
-          <Field label="Timeout (ms)" hint={yoloHint('timeoutMs', 'ms')}>{id => <input id={id} inputMode="numeric" value={state.timeoutMs} placeholder="service default" onChange={event => patch({ timeoutMs: event.target.value.replace(/\D/g, '') })} />}</Field>
-          <Field label="Max spend" hint={yoloHint('maxSpend', 'USDC micros of model spend')}>{id => <input id={id} inputMode="numeric" value={state.maxSpend} placeholder="service default" onChange={event => patch({ maxSpend: event.target.value.replace(/\D/g, '') })} />}</Field>
-        </>}
-        <Field label="Only these programs" hint="Optional. One program id per line." wide>{id => <LinesInput id={id} value={state.programs} rows={2} onChange={programs => patch({ programs })} placeholder="program id" />}</Field>
-      </div>
+      <details className="lq-signal-options" style={{ padding: 0 }}><summary style={{ font: '10px var(--lq-mono)', color: 'var(--lq-faint)' }}>Options<Icon name="chevron" size={12} /></summary>
+        <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+          <label className="lq-composer-switch"><input type="checkbox" role="switch" checked={state.yolo} onChange={event => patch({ yolo: event.target.checked })} /><span><strong>Auto-repair loop</strong></span></label>
+          <div className="lq-composer-fields is-compact">
+            {!state.yolo ? <Field label="Plans">{id => <select id={id} value={state.maxPlans} onChange={event => patch({ maxPlans: Number(event.target.value) })}>{Array.from({ length: MAX_PLANS }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}</select>}</Field> : <>
+              <Field label="Max attempts" hint={yoloHint('maxAttempts', 'attempts')}>{id => <input id={id} inputMode="numeric" value={state.maxAttempts} placeholder="default" onChange={event => patch({ maxAttempts: event.target.value.replace(/\D/g, '') })} />}</Field>
+              <Field label="Timeout (ms)" hint={yoloHint('timeoutMs', 'ms')}>{id => <input id={id} inputMode="numeric" value={state.timeoutMs} placeholder="default" onChange={event => patch({ timeoutMs: event.target.value.replace(/\D/g, '') })} />}</Field>
+              <Field label="Max spend" hint={yoloHint('maxSpend', 'micro-USDC')}>{id => <input id={id} inputMode="numeric" value={state.maxSpend} placeholder="default" onChange={event => patch({ maxSpend: event.target.value.replace(/\D/g, '') })} />}</Field>
+            </>}
+            <Field label="Restrict programs" wide>{id => <LinesInput id={id} value={state.programs} rows={2} onChange={programs => patch({ programs })} placeholder="program id" />}</Field>
+          </div>
+        </div>
+      </details>
     </Panel>
-    <section className="lq-composer-results" aria-label="Plans" aria-live="polite">
-      <CallStatus running={call.status === 'running'} startedAt={call.startedAt} finishedAt={call.finishedAt} cancelled={call.cancelled} onCancel={call.cancel} label={kind === 'yolo' ? 'Building, simulating, repairing…' : 'Planning and simulating…'} slowNote="a language model plans this; 20–60 s or more is normal" />
+    <section className="lq-composer-results" aria-label="Simulation" aria-live="polite">
+      <CallStatus running={call.status === 'running'} startedAt={call.startedAt} finishedAt={call.finishedAt} cancelled={call.cancelled} onCancel={call.cancel} label="Simulating mainnet atomic tx…" />
       {call.error ? <FailureNotice failure={call.error} /> : null}
-      {call.data && kind === 'intent' ? <IntentResult data={call.data} builtAt={call.finishedAt ?? 0} payer={payer} onRerun={run} /> : null}
-      {call.data && kind === 'yolo' ? <YoloResult data={call.data} builtAt={call.finishedAt ?? 0} payer={payer} onRerun={run} /> : null}
-      {call.status === 'idle' && !call.error && !call.cancelled ? <Empty title="No plans yet" body="Each plan arrives with its verdict, its simulation and an unsigned transaction you can sign with the connected wallet." /> : null}
+      {call.data && kind === 'intent' ? <IntentResult data={call.data} builtAt={call.finishedAt ?? 0} payer={effectivePayer} onRerun={() => run()} /> : null}
+      {call.data && kind === 'yolo' ? <YoloResult data={call.data} builtAt={call.finishedAt ?? 0} payer={effectivePayer} onRerun={() => run()} /> : null}
+      {call.status === 'idle' && !call.error && !call.cancelled ? <Empty title="Ready to simulate" body="Tap any recipe or SIMULATE ATOMIC for live mainnet quote + tx." /> : null}
     </section>
   </div>
 }

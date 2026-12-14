@@ -3,7 +3,7 @@
 // the other sees it and refuses to start a second swap until it resolves.
 import type { Confirmation } from './solana'
 
-export const PENDING_KEY = 'liquidityxyz.solana.pending.v1'
+export const PENDING_KEY = 'ftl.solana.pending.v1'
 export interface PendingSwap { signature: string; lastValidBlockHeight: number; state: Confirmation }
 
 const SIGNATURE = /^[1-9A-HJ-NP-Za-km-z]{80,90}$/
