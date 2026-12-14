@@ -286,6 +286,16 @@ export interface X402SessionValidationResult {
 
 export type X402SessionValidator = (token: string) => Promise<X402SessionValidationResult>
 
+/** Charges `priceUsdcMicro` against a Holosol prepaid session. Must debit on every call;
+ * `valid: true` means the debit succeeded. */
+export type X402SessionCharger = (
+  token: string,
+  priceUsdcMicro: number,
+  meta: { endpointId: string; requestId: string },
+) => Promise<X402SessionValidationResult>
+
+export const HOLOSOL_SESSION_CHARGE_URL = 'https://rpc.holosol.xyz/x402/session/charge' as const
+
 export interface X402PaywallOptions {
   publicOrigin?: string
   fleetToken?: string
@@ -293,8 +303,10 @@ export interface X402PaywallOptions {
   facilitators?: readonly FacilitatorConfig[]
   facilitatorTimeoutMs?: number
   sessionTimeoutMs?: number
-  sessionCacheTtlMs?: number
-  sessionValidator?: X402SessionValidator
+  /** Per-call session billing. Defaults to POST HOLOSOL_SESSION_CHARGE_URL with HOLOSOL_APP_CHARGE_TOKEN. */
+  sessionCharger?: X402SessionCharger
+  sessionChargeUrl?: string
+  sessionChargeToken?: string
   maxBodyBytes?: number
   settleBeforeHandler?: boolean
   services?: Record<string, unknown>

@@ -8,7 +8,8 @@
 // - Verifies and settles via pinned facilitator allowlist using the exact x402 v2
 //   envelope compatible with PayAI, Kobaru, and Ultravioleta (x402-rs v2).
 // - Accepts HOLOSOL_FLEET_TOKEN internal bypass (constant-time comparison, tagged "stacc").
-// - Accepts Holosol session validation via https://holosol.xyz/s/<token> or X-Holosol-Session.
+// - Accepts Holosol sessions (https://holosol.xyz/s/<token> or X-Holosol-Session), debiting the
+//   endpoint price per call via POST /x402/session/charge (HOLOSOL_APP_CHARGE_TOKEN).
 // - Emits Zero-SDK /x402/claim guidance in 402 error.message.
 // - Tracks per-endpoint and per-facilitator conversion/revenue funnel stats.
 
@@ -47,8 +48,8 @@ import {
   type X402PaywallOptions,
   type X402RequestInput,
   type X402Resource,
-  type X402SessionValidationResult,
-  type X402SessionValidator,
+  type X402SessionCharger,
+  HOLOSOL_SESSION_CHARGE_URL,
   type X402SettleResult,
   type X402ValidationIssue,
   type X402VerifyResult,
@@ -59,8 +60,6 @@ const MAX_PAYMENT_HEADER_BYTES = 32_768
 const DEFAULT_MAX_BODY_BYTES = 262_144
 const DEFAULT_FACILITATOR_TIMEOUT_MS = 10_000
 const DEFAULT_SESSION_TIMEOUT_MS = 6_000
-const DEFAULT_SESSION_CACHE_TTL_MS = 5 * 60_000 // 5m cache for valid funded sessions
-const MAX_SESSION_CACHE_ENTRIES = 8_192
 const MAX_REPLAY_ENTRIES = 10_000
 const DEFAULT_TRIAL_LIMIT_PER_IP = 3
 const DEFAULT_TRIAL_WINDOW_MS = 24 * 60 * 60 * 1000
@@ -983,7 +982,9 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
   const facilitators = options.facilitators ?? PINNED_FACILITATORS
   const facilitatorTimeoutMs = options.facilitatorTimeoutMs ?? DEFAULT_FACILITATOR_TIMEOUT_MS
   const sessionTimeoutMs = options.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS
-  const sessionCacheTtlMs = options.sessionCacheTtlMs ?? DEFAULT_SESSION_CACHE_TTL_MS
+  const sessionChargeUrl = options.sessionChargeUrl ?? process.env.HOLOSOL_SESSION_CHARGE_URL ?? HOLOSOL_SESSION_CHARGE_URL
+  const sessionChargeToken =
+    (options.sessionChargeToken ?? process.env.HOLOSOL_APP_CHARGE_TOKEN ?? '').trim() || undefined
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
   const settleBeforeHandler = options.settleBeforeHandler ?? false
   const now = options.now ?? Date.now
@@ -996,7 +997,6 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
 
   let startedAt = new Date(now()).toISOString()
   const statsMap = new Map<string, MutableEndpointStats>()
-  const sessionCache = new Map<string, { valid: boolean; creditsRemaining?: number; expiresAt: number }>()
   const settledReplaySet = new Set<string>()
   const inFlightPayloadSet = new Set<string>()
   const trialByIpHash = new Map<string, number[]>()
@@ -1095,71 +1095,46 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     settledReplaySet.add(key)
   }
 
-  const defaultSessionValidator: X402SessionValidator = async (
-    token: string,
-  ): Promise<X402SessionValidationResult> => {
-    const targetUrl = `${HOLOSOL_SESSION_BASE_URL}${encodeURIComponent(token)}`
+  // Every session call is debited the endpoint price on Holosol. There is no validity cache:
+  // a cached "valid" result used to grant unlimited paid calls for its TTL.
+  const defaultSessionCharger: X402SessionCharger = async (token, priceUsdcMicro, meta) => {
+    if (!sessionChargeToken) return { valid: false, reason: 'session_billing_unconfigured' }
     try {
-      const resp = await baseFetch(targetUrl, {
+      const resp = await baseFetch(sessionChargeUrl, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          authorization: `Bearer ${sessionChargeToken}`,
           'x-holosol-app': 'ftl-x402',
         },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot', params: [] }),
+        body: JSON.stringify({
+          sessionToken: token,
+          microUsdc: priceUsdcMicro,
+          memo: meta.endpointId.slice(0, 64),
+        }),
         signal: AbortSignal.timeout(sessionTimeoutMs),
       })
-
-      if (resp.status !== 200) {
-        await resp.body?.cancel().catch(() => {})
-        return { valid: false, reason: resp.status === 402 ? 'session_unfunded_or_expired' : `session_http_${resp.status}` }
-      }
-
-      const rawCredits = resp.headers.get('x-holosol-credits-remaining')
-      const creditsRemaining =
-        rawCredits !== null && /^\d+$/.test(rawCredits.trim()) ? Number(rawCredits.trim()) : undefined
-
       let payload: unknown
       try {
         payload = await resp.json()
       } catch {
-        return { valid: false, reason: 'session_invalid_response' }
+        return { valid: false, reason: `session_charge_http_${resp.status}` }
       }
-      if (!isPlainObject(payload) || payload.error) {
-        return { valid: false, reason: 'session_rpc_error' }
+      const remaining =
+        isPlainObject(payload) && typeof payload.creditsRemaining === 'number' && Number.isSafeInteger(payload.creditsRemaining)
+          ? payload.creditsRemaining
+          : undefined
+      if (resp.status === 200 && isPlainObject(payload) && payload.ok === true) {
+        return { valid: true, creditsRemaining: remaining }
       }
-      return { valid: true, creditsRemaining }
+      if (resp.status === 402) return { valid: false, reason: 'session_unfunded_or_expired', creditsRemaining: remaining }
+      return { valid: false, reason: `session_charge_http_${resp.status}` }
     } catch {
-      return { valid: false, reason: 'session_validation_unavailable' }
+      return { valid: false, reason: 'session_charge_unavailable' }
     }
   }
 
-  const sessionValidator = options.sessionValidator ?? defaultSessionValidator
-
-  async function validateSessionCached(token: string): Promise<X402SessionValidationResult> {
-    const tokenHash = sha256Hex(token)
-    const t = now()
-    const cached = sessionCache.get(tokenHash)
-    if (cached && cached.expiresAt > t) {
-      return { valid: cached.valid, creditsRemaining: cached.creditsRemaining }
-    }
-
-    const result = await sessionValidator(token)
-    if (result.valid && sessionCacheTtlMs > 0) {
-      if (sessionCache.size >= MAX_SESSION_CACHE_ENTRIES) {
-        const oldest = sessionCache.keys().next().value
-        if (oldest !== undefined) sessionCache.delete(oldest)
-      }
-      sessionCache.set(tokenHash, {
-        valid: true,
-        creditsRemaining: result.creditsRemaining,
-        expiresAt: t + sessionCacheTtlMs,
-      })
-    } else {
-      sessionCache.delete(tokenHash)
-    }
-    return result
-  }
+  const sessionCharger = options.sessionCharger ?? defaultSessionCharger
 
   async function callFacilitatorVerify(
     facilitator: FacilitatorConfig,
@@ -1538,14 +1513,19 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
           reqOrigin,
         )
       }
-      const sessionRes = await validateSessionCached(sessionCandidate.token)
-      if (!sessionRes.valid) {
+      // Debit the endpoint price on Holosol before running the handler, so an unfunded or
+      // forged token never gets handler work. Nothing is cached: every call is charged.
+      const chargeRes = await sessionCharger(sessionCandidate.token, spec.priceUsdcMicro, {
+        endpointId: spec.id,
+        requestId,
+      })
+      if (!chargeRes.valid) {
         stats.sessionRejected += 1
         return build402Result(
           spec,
           stats,
-          `Holosol session rejected (${sessionRes.reason ?? 'invalid_or_unfunded'})`,
-          sessionRes.reason ?? 'session_invalid',
+          `Holosol session rejected (${chargeRes.reason ?? 'invalid_or_unfunded'})`,
+          chargeRes.reason ?? 'session_invalid',
           reqOrigin,
         )
       }
@@ -1553,7 +1533,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
       const receipt: X402PaymentReceipt = {
         authKind: 'holosol-session',
         sessionTokenHash: sha256Hex(sessionCandidate.token).slice(0, 16),
-        creditsRemaining: sessionRes.creditsRemaining,
+        creditsRemaining: chargeRes.creditsRemaining,
         settledAt: timestampIso,
       }
       const ctx: X402HandlerContext = {
@@ -1569,14 +1549,15 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
       const out = await executeHandlerSafe(spec, parsedBody.body, ctx)
       if (out.status >= 400) stats.handlerErrors += 1
       else stats.deliveredOk += 1
-      return {
-        status: out.status,
-        headers: {
-          ...makeBaseHeaders(spec),
-          'x-ftl-x402-auth': 'holosol-session',
-        },
-        body: out.body,
+      const sessionHeaders: Record<string, string> = {
+        ...makeBaseHeaders(spec),
+        'x-ftl-x402-auth': 'holosol-session',
+        'x-ftl-x402-charged-usdc-micro': String(spec.priceUsdcMicro),
       }
+      if (chargeRes.creditsRemaining !== undefined) {
+        sessionHeaders['x-holosol-credits-remaining'] = String(chargeRes.creditsRemaining)
+      }
+      return { status: out.status, headers: sessionHeaders, body: out.body }
     }
 
     // 3C. x402 v2 PAYMENT-SIGNATURE verification & settlement via pinned facilitator
@@ -1818,7 +1799,6 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
 
   function resetStats(): void {
     statsMap.clear()
-    sessionCache.clear()
     settledReplaySet.clear()
     inFlightPayloadSet.clear()
     trialByIpHash.clear()

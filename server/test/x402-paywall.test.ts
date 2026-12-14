@@ -528,27 +528,34 @@ test('HOLOSOL_FLEET_TOKEN internal bypass works via header or Bearer and tags "s
   assert.equal(r3.status, 402)
 })
 
-test('Holosol session validation supports X-Holosol-Session, https://holosol.xyz/s/<token>, caching, and blocks SSRF', async () => {
+test('Holosol session charges the endpoint price on every call (no free cache window) and blocks SSRF', async () => {
   const fetchedUrls: string[] = []
-  const mockFetch: typeof fetch = (async (input: string | URL | Request) => {
+  const chargeBodies: any[] = []
+  const chargeAuth: (string | null)[] = []
+  const mockFetch: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     fetchedUrls.push(url)
-    if (url === 'https://holosol.xyz/s/valid_session_token_12345') {
-      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: 480000001 }), {
-        status: 200,
-        headers: { 'content-type': 'application/json', 'x-holosol-credits-remaining': '420' },
-      })
+    if (url === 'https://rpc.holosol.xyz/x402/session/charge') {
+      const body = JSON.parse(String(init?.body))
+      chargeBodies.push(body)
+      chargeAuth.push(new Headers(init?.headers).get('authorization'))
+      if (body.sessionToken === 'valid_session_token_12345') {
+        return Response.json({ ok: true, creditsCharged: 100, creditsRemaining: 420 - 100 * chargeBodies.length })
+      }
+      return Response.json({ ok: false, reason: 'insufficient_credits', creditsRemaining: 0 }, { status: 402 })
     }
-    return new Response(JSON.stringify({ error: { code: -32042, message: 'Session expired' } }), {
-      status: 402,
-      headers: { 'content-type': 'application/json' },
-    })
+    return new Response('unexpected', { status: 500 })
   }) as typeof fetch
 
   const spec = makeSampleSpec()
-  const paywall = createX402Paywall({ fetch: mockFetch, sessionCacheTtlMs: 30_000 })
+  let handlerRuns = 0
+  spec.handler = async () => {
+    handlerRuns += 1
+    return { status: 200, body: { ok: true } }
+  }
+  const paywall = createX402Paywall({ fetch: mockFetch, sessionChargeToken: 'app_charge_secret' })
 
-  // 1. Raw token in X-Holosol-Session
+  // 1. Raw token in X-Holosol-Session: charged the spec price
   const r1 = await paywall.handleRequest(spec, {
     method: 'POST',
     url: spec.path,
@@ -557,9 +564,13 @@ test('Holosol session validation supports X-Holosol-Session, https://holosol.xyz
   })
   assert.equal(r1.status, 200)
   assert.equal(r1.headers['x-ftl-x402-auth'], 'holosol-session')
+  assert.equal(r1.headers['x-ftl-x402-charged-usdc-micro'], '500')
   assert.equal(fetchedUrls.length, 1)
+  assert.equal(chargeBodies[0].microUsdc, 500)
+  assert.equal(chargeBodies[0].sessionToken, 'valid_session_token_12345')
+  assert.equal(chargeAuth[0], 'Bearer app_charge_secret')
 
-  // 2. Full https://holosol.xyz/s/<token> URL hits cache (no second fetch!)
+  // 2. Full https://holosol.xyz/s/<token> URL is charged again (no cache)
   const r2 = await paywall.handleRequest(spec, {
     method: 'POST',
     url: spec.path,
@@ -567,9 +578,10 @@ test('Holosol session validation supports X-Holosol-Session, https://holosol.xyz
     rawBody: '{}',
   })
   assert.equal(r2.status, 200)
-  assert.equal(fetchedUrls.length, 1)
+  assert.equal(fetchedUrls.length, 2)
+  assert.equal(handlerRuns, 2)
 
-  // 3. Invalid/unfunded session returns 402 with Zero-SDK /x402/claim guidance
+  // 3. Unfunded session returns 402 with Zero-SDK /x402/claim guidance, and the handler never runs
   const r3 = await paywall.handleRequest(spec, {
     method: 'POST',
     url: spec.path,
@@ -577,6 +589,7 @@ test('Holosol session validation supports X-Holosol-Session, https://holosol.xyz
     rawBody: '{}',
   })
   assert.equal(r3.status, 402)
+  assert.equal(handlerRuns, 2)
   assert.match((r3.body.error as any).message, /Zero-SDK/)
   assert.match((r3.body.error as any).message, /\/x402\/claim/)
 
@@ -601,6 +614,30 @@ test('Holosol session validation supports X-Holosol-Session, https://holosol.xyz
   assert.equal(fetchedUrls.length, beforeSsrf)
 })
 
+test('Holosol session is refused with no outbound call when the app charge token is unset', async () => {
+  let fetches = 0
+  const mockFetch: typeof fetch = (async () => {
+    fetches += 1
+    return Response.json({ ok: true })
+  }) as typeof fetch
+  const prev = process.env.HOLOSOL_APP_CHARGE_TOKEN
+  delete process.env.HOLOSOL_APP_CHARGE_TOKEN
+  try {
+    const spec = makeSampleSpec()
+    const paywall = createX402Paywall({ fetch: mockFetch })
+    const r = await paywall.handleRequest(spec, {
+      method: 'POST',
+      url: spec.path,
+      headers: { 'X-Holosol-Session': 'valid_session_token_12345' },
+      rawBody: '{}',
+    })
+    assert.equal(r.status, 402)
+    assert.equal(fetches, 0)
+  } finally {
+    if (prev !== undefined) process.env.HOLOSOL_APP_CHARGE_TOKEN = prev
+  }
+})
+
 test('tracks per-endpoint and per-facilitator funnel stats accurately', async () => {
   const mockFetch: typeof fetch = (async (input: string | URL | Request) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -610,12 +647,13 @@ test('tracks per-endpoint and per-facilitator funnel stats accurately', async ()
     if (url.endsWith('/settle')) {
       return Response.json({ success: true, transaction: `5StatsSig_${Math.random().toString(36).slice(2)}` })
     }
+    if (url.endsWith('/x402/session/charge')) return Response.json({ ok: true, creditsRemaining: 10 })
     return Response.json({ jsonrpc: '2.0', id: 1, result: 1 })
   }) as typeof fetch
 
   const specA = makeSampleSpec({ id: 'lp-zap-in', path: '/api/x402/lp-zap/in', priceUsdcMicro: 500 })
   const specB = makeSampleSpec({ id: 'quote-route', path: '/api/x402/quote', priceUsdcMicro: 250 })
-  const paywall = createX402Paywall({ fetch: mockFetch, fleetToken: 'fleet_secret_token_xyz' })
+  const paywall = createX402Paywall({ fetch: mockFetch, fleetToken: 'fleet_secret_token_xyz', sessionChargeToken: 'app_charge_secret' })
 
   // Endpoint A: 1 unpaid 402, 1 PayAI paid (500), 1 fleet bypass, 1 session
   await paywall.handleRequest(specA, { method: 'POST', url: specA.path, headers: {}, rawBody: '' })
@@ -683,7 +721,7 @@ test('Node HTTP router handles /api/x402/*, /s/<token>/api/x402/*, OPTIONS, 405,
   const router = createX402Router([specOk, specCrash], {
     fleetToken: 'fleet_http_token_123456',
     maxBodyBytes: 1024,
-    sessionValidator: async (token) => ({ valid: token === 'path_session_token_98765', creditsRemaining: 100 }),
+    sessionCharger: async (token) => ({ valid: token === 'path_session_token_98765', creditsRemaining: 100 }),
   })
 
   const server = http.createServer(async (req, res) => {
