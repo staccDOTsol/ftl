@@ -3,7 +3,7 @@
 Realtime socialfi for liquidity: every pool birth, liquidity add and pull on Solana and Robinhood Chain, scored against the bot-structure fingerprints recorded in [staccDOTsol/the-book](https://github.com/staccDOTsol/the-book). Follow wallets and tokens, post calls that score at graduation, get alerts when they move.
 
 - Web: https://www.liquidityxyz.fun (Vercel project `ftl-liquidity`)
-- API + websocket: https://api.liquidityxyz.fun (Fly app `ftl-firehose`; `/api/status`, `/ws`)
+- API + websocket: https://ftl.holosol.xyz (Cloudflare Worker `ftl` fronting one Container; `/api/status`, `/ws`)
 - iOS / Android: Expo app in `app/`, built on EAS (`@staccoverflow/ftl-follow-the-liquidity`)
 - Router: [staccDOTsol/autobahn](https://github.com/staccDOTsol/autobahn) (swap + eight-venue liquidity router, Fly app `liquidityxyz-router`); LST engine: [staccDOTsol/permissionless-lst-engine](https://github.com/staccDOTsol/permissionless-lst-engine) embedding the [permissionless S controller](https://github.com/staccDOTsol/permissionless-lst)
 - Requirements and status: [docs/SPEC.md](docs/SPEC.md)
@@ -51,7 +51,7 @@ cd ../app && npm ci && EXPO_PUBLIC_API_URL=http://localhost:8080 npx expo start
 ## Deploy
 
 ```sh
-fly deploy --remote-only -a ftl-firehose                          # API (secrets: fly secrets set ... -a ftl-firehose)
+npx wrangler deploy                                               # API: Worker `ftl` + Container from ./Dockerfile (secrets: npx wrangler secret put NAME)
 cd app && ./scripts/export-web.sh && cd dist && vercel deploy --prod --yes   # web
 cd app && npx eas-cli@latest build -p all --profile preview      # APK + iOS simulator
 ```
@@ -79,3 +79,11 @@ Existing deployments that only set Triton or dRPC credentials will show Solana l
 The embedded trading wallet uses Helius Wallet Kit on the web and is separate from FTL's device key used to sign follows, calls, and likes. Put `HELIUS_API_KEY` and a comma-separated `HELIUS_WAAS_ORIGINS` (for example `https://liquidityxyz.fun`) in the Fly server environment. The static web app rewrites `/api/helius/*` to Fly, so the Wallet Kit's keyless same-origin bootstrap and registration keep the Helius API key out of the browser. Set `HELIUS_WAAS_SECURE_RPC_URL` to the keyless Secure RPC URL from the Helius dashboard if the WaaS bootstrap does not provide one; the SDK then sends wallet RPC reads and signed transactions directly to that URL. The Fly fallback proxy checks browser origin, rate-limits requests, and allows only the wallet's required RPC methods. The Helius project must have WaaS enabled and a paid plan.
 
 `helius-wallet-kit` currently publishes web React and Next.js exports, with no React Native entry. The Expo iOS and Android builds cannot use this embedded wallet SDK yet. The web wallet route reports that limitation on native; the existing FTL social identity remains available on all platforms. Configure Helius sign-in methods in the project dashboard before inviting users.
+
+### Cloudflare (Worker + Container)
+
+`wrangler.jsonc` and `edge/worker.ts` run the unchanged `Dockerfile` as one Cloudflare Container (`standard-4`: 4 vCPU, 12 GiB, 20 GB disk) behind the Worker `ftl` on `ftl.holosol.xyz`. Every wrangler var and secret is passed to the container as an environment variable. A cron trigger and a Durable Object alarm keep the firehose running with no traffic and restart it if the process exits. The Worker overwrites `fly-client-ip` with Cloudflare's client IP, so the server's per-IP limits keep working; the container has no other ingress.
+
+Container disk is ephemeral: `/data/ftl.db` starts empty after each deploy or restart. `BACKFILL_HOURS` refills the recent feed, but profiles, follows and posts do not carry over.
+
+Secrets: `HOLOSOL_FLEET_TOKEN` (points RPC, DAS and gRPC at the Holosol fleet) and `HOLOSOL_APP_CHARGE_TOKEN` (must equal holo-gw's, or session-token calls return 402). Optional: `FTL_SPAWN_ADMIN_TOKEN`, `HELIUS_API_KEY` with `HELIUS_WAAS_ORIGINS`, `DRPC_KEY`.
