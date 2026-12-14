@@ -54,6 +54,7 @@ import {
   type X402ValidationIssue,
   type X402VerifyResult,
 } from './types.ts'
+import { CDP_FACILITATOR, cdpAuthHeaders, cdpOffered, loadCdpAuthFromEnv, type CdpFacilitatorAuth } from './cdp.ts'
 import { getDynamicWares, getFeedbackLoopSnapshot, getWaresHeaders } from './wares.ts'
 
 const MAX_PAYMENT_HEADER_BYTES = 32_768
@@ -213,6 +214,7 @@ export function buildZeroSdkErrorMessage(
 export function buildAcceptsRails(
   priceUsdcMicro: number,
   facilitators: readonly FacilitatorConfig[] = PINNED_FACILITATORS,
+  cdp?: Pick<CdpFacilitatorAuth, 'minPriceUsdcMicro'> | null,
 ): X402PaymentRequirements[] {
   const amount = String(priceUsdcMicro)
   const solanaRails: X402PaymentRequirements[] = facilitators.map((fac) => ({
@@ -233,8 +235,13 @@ export function buildAcceptsRails(
       gasCostSol: 0,
     },
   }))
-  const evmFacilitator = facilitators.find((f) => f.id === 'payai') ?? facilitators[0]
-  if (evmFacilitator) {
+  // Base rails: Coinbase CDP first on routes it is offered for (a settle there lists the
+  // route in CDP Bazaar), then PayAI. Same payTo/asset; the facilitator pin picks the settler.
+  const evmFacilitators: FacilitatorConfig[] = []
+  if (cdpOffered(cdp, priceUsdcMicro)) evmFacilitators.push(CDP_FACILITATOR)
+  const payaiEvm = facilitators.find((f) => f.id === 'payai') ?? facilitators[0]
+  if (payaiEvm) evmFacilitators.push(payaiEvm)
+  for (const evmFacilitator of evmFacilitators) {
     solanaRails.push({
       scheme: 'exact',
       network: BASE_MAINNET_CAIP2,
@@ -322,12 +329,13 @@ export function buildPaymentRequiredChallenge(
     publicOrigin?: string
     facilitators?: readonly FacilitatorConfig[]
     error?: string
+    cdp?: Pick<CdpFacilitatorAuth, 'minPriceUsdcMicro'> | null
   } = {},
 ): BuiltChallenge {
   const origin = normalizeOrigin(options.publicOrigin)
   const cleanPath = spec.path.startsWith('/') ? spec.path : `/${spec.path}`
   const resourceUrl = `${origin}${cleanPath}`
-  const accepts = buildAcceptsRails(spec.priceUsdcMicro, options.facilitators ?? PINNED_FACILITATORS)
+  const accepts = buildAcceptsRails(spec.priceUsdcMicro, options.facilitators ?? PINNED_FACILITATORS, options.cdp)
   const resource: X402Resource = {
     url: resourceUrl,
     description: spec.summary,
@@ -613,10 +621,18 @@ export function resolvePinnedFacilitator(
   return { ok: true, facilitator: chosen }
 }
 
+function isCdpPin(accepted: X402PaymentPayload['accepted']): boolean {
+  const extra = isPlainObject(accepted?.extra) ? accepted.extra : {}
+  const url = typeof extra.facilitator === 'string' ? normalizeUrlForCompare(extra.facilitator.trim()) : ''
+  const name = typeof extra.facilitatorName === 'string' ? extra.facilitatorName.trim().toLowerCase() : ''
+  return (!!url && url === normalizeUrlForCompare(CDP_FACILITATOR.url)) || name === 'cdp' || name === CDP_FACILITATOR.name.toLowerCase()
+}
+
 export function parsePaymentSignatureHeader(
   rawHeader: string,
   spec: X402EndpointSpec,
   facilitators: readonly FacilitatorConfig[] = PINNED_FACILITATORS,
+  cdp?: Pick<CdpFacilitatorAuth, 'minPriceUsdcMicro'> | null,
 ):
   | {
       ok: true
@@ -713,7 +729,10 @@ export function parsePaymentSignatureHeader(
   }
 
   let facilitator: FacilitatorConfig
-  if (isBaseEvm) {
+  if (isBaseEvm && isCdpPin(accepted)) {
+    if (!cdpOffered(cdp, spec.priceUsdcMicro)) return { ok: false, reason: 'cdp_not_offered' }
+    facilitator = CDP_FACILITATOR
+  } else if (isBaseEvm) {
     const resolved = resolvePinnedFacilitator(accepted, facilitators)
     if (resolved.ok) {
       facilitator = resolved.facilitator
@@ -881,6 +900,7 @@ function emptyFacilitatorStats(): Record<FacilitatorId, X402FacilitatorFunnelSta
     payai: { verifyOk: 0, verifyFail: 0, settleOk: 0, settleFail: 0, revenueUsdcMicro: 0 },
     kobaru: { verifyOk: 0, verifyFail: 0, settleOk: 0, settleFail: 0, revenueUsdcMicro: 0 },
     ultravioleta: { verifyOk: 0, verifyFail: 0, settleOk: 0, settleFail: 0, revenueUsdcMicro: 0 },
+    cdp: { verifyOk: 0, verifyFail: 0, settleOk: 0, settleFail: 0, revenueUsdcMicro: 0 },
   }
 }
 
@@ -932,6 +952,7 @@ function snapshotEndpointStats(s: MutableEndpointStats): X402EndpointFunnelStats
       payai: { ...s.byFacilitator.payai },
       kobaru: { ...s.byFacilitator.kobaru },
       ultravioleta: { ...s.byFacilitator.ultravioleta },
+      cdp: { ...s.byFacilitator.cdp },
     },
     lastRequestAt: s.lastRequestAt,
     lastSettledAt: s.lastSettledAt,
@@ -992,6 +1013,9 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
   const fleetToken = (options.fleetToken ?? process.env.HOLOSOL_FLEET_TOKEN ?? '').trim() || undefined
   const baseFetch = options.fetch ?? globalThis.fetch
   const facilitators = options.facilitators ?? PINNED_FACILITATORS
+  const cdp: CdpFacilitatorAuth | null = options.cdp === undefined ? loadCdpAuthFromEnv() : options.cdp
+  const facilitatorAuthHeaders = (facilitator: FacilitatorConfig, url: string): Record<string, string> =>
+    facilitator.id === 'cdp' && cdp ? cdpAuthHeaders(cdp, 'POST', url) : {}
   const facilitatorTimeoutMs = options.facilitatorTimeoutMs ?? DEFAULT_FACILITATOR_TIMEOUT_MS
   const sessionTimeoutMs = options.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS
   const sessionChargeUrl = options.sessionChargeUrl ?? process.env.HOLOSOL_SESSION_CHARGE_URL ?? HOLOSOL_SESSION_CHARGE_URL
@@ -1155,7 +1179,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     try {
       const resp = await baseFetch(`${facilitator.url}/verify`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...facilitatorAuthHeaders(facilitator, `${facilitator.url}/verify`) },
         body: JSON.stringify(envelope),
         signal: AbortSignal.timeout(facilitatorTimeoutMs),
       })
@@ -1196,7 +1220,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     try {
       const resp = await baseFetch(`${facilitator.url}/settle`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...facilitatorAuthHeaders(facilitator, `${facilitator.url}/settle`) },
         body: JSON.stringify(envelope),
         signal: AbortSignal.timeout(facilitatorTimeoutMs),
       })
@@ -1258,6 +1282,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     const challenge = buildPaymentRequiredChallenge(spec, {
       publicOrigin: effectiveOrigin,
       facilitators,
+      cdp,
       error: reasonPrefix
         ? `${reasonPrefix}; PAYMENT-SIGNATURE header, X-Holosol-Session, or HOLOSOL_FLEET_TOKEN required`
         : undefined,
@@ -1574,7 +1599,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
 
     // 3C. x402 v2 PAYMENT-SIGNATURE verification & settlement via pinned facilitator
     stats.paymentAttempts += 1
-    const parsedPayment = parsePaymentSignatureHeader(rawPaymentHeader ?? '', spec, facilitators)
+    const parsedPayment = parsePaymentSignatureHeader(rawPaymentHeader ?? '', spec, facilitators, cdp)
     if (!parsedPayment.ok) {
       stats.verifyFailed += 1
       return build402Result(
@@ -1821,7 +1846,7 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     handleRequest,
     handleNodeHttp,
     buildChallenge: (spec, errorReason) =>
-      buildPaymentRequiredChallenge(spec, { publicOrigin, facilitators, error: errorReason }),
+      buildPaymentRequiredChallenge(spec, { publicOrigin, facilitators, error: errorReason, cdp }),
     getStats,
     getEndpointStats,
     resetStats,
