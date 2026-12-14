@@ -1005,10 +1005,12 @@ export function createX402Paywall(options: X402PaywallOptions = {}): X402Paywall
     headers: Record<string, string | string[] | undefined>,
     remoteAddress?: string,
   ): string {
-    const cfIp = getHeader(headers, 'cf-connecting-ip')
-    const xff = getHeader(headers, 'x-forwarded-for')?.split(',')[0]?.trim()
-    const realIp = getHeader(headers, 'x-real-ip')
-    const rawIp = cfIp || xff || realIp || (remoteAddress ?? '').trim() || 'unknown'
+    // Only trust the header Fly's edge proxy overwrites (same convention as the
+    // rest of the server). cf-connecting-ip / x-real-ip / the leftmost
+    // x-forwarded-for entry are client-controlled when the app is reached
+    // directly (e.g. *.fly.dev), which made the per-IP trial limit bypassable.
+    const flyIp = getHeader(headers, 'fly-client-ip')
+    const rawIp = flyIp || (remoteAddress ?? '').trim() || 'unknown'
     return sha256Hex(`ftl-trial:${rawIp}`).slice(0, 20)
   }
 
