@@ -42,7 +42,7 @@ import {
   startWaresRefresher,
 } from './x402/wares.ts'
 import { createX402Router } from './x402/paywall.ts'
-import { buildLlmsTxtX402Section, createX402CatalogHandler } from './x402/catalog.ts'
+import { buildLlmsFullProtocolSurface, buildLlmsTxtX402Section, createX402CatalogHandler } from './x402/catalog.ts'
 import { createDynamicX402Spawner, dispatchDynamicMcpTool, handleDynamicX402NodeHttp, type DynamicSpawnerDeps } from './x402/dynamic-spawner.ts'
 import { INTERCOMPOSE_MCP_TOOLS, executeIntercomposeMcpTool } from './solana/intercompose-recipes.ts'
 
@@ -479,8 +479,15 @@ function buildLiveRates(s: Status) {
   }
 }
 
-function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>, origin = 'https://ftl.holosol.xyz'): string {
+function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>, origin = 'https://ftl.holosol.xyz', variant: 'index' | 'full' = 'index'): string {
   const lpZap = config.lpZapProgramId
+  const x402Options = {
+    origin,
+    endpoints: FTL_X402_ENDPOINTS,
+    getDynamicEntries: () => x402Spawner.getCatalogEntries(),
+    lpZapProgramId: config.lpZapProgramId,
+    venuesCount: solanaProgramIds.length,
+  }
   return [
     '# FTL (Powered by Holosol)',
     '',
@@ -521,13 +528,9 @@ function renderLlmsTxt(s: Status, liveRates: ReturnType<typeof buildLiveRates>, 
     '- GET / with Accept: text/markdown or text/plain returns this manifest.',
     '- GET / with Accept: application/json returns structured JSON discovery + liveRates.',
     '',
-    buildLlmsTxtX402Section({
-      origin,
-      endpoints: FTL_X402_ENDPOINTS,
-      getDynamicEntries: () => x402Spawner.getCatalogEntries(),
-      lpZapProgramId: config.lpZapProgramId,
-      venuesCount: solanaProgramIds.length,
-    }),
+    variant === 'full'
+      ? buildLlmsTxtX402Section(x402Options, 'full') + '\n\n' + buildLlmsFullProtocolSurface(x402Options)
+      : buildLlmsTxtX402Section(x402Options, 'index'),
     '',
   ].join('\n')
 }
@@ -809,10 +812,11 @@ export function startApi(port: number) {
           'x-holosol-discovery': 'https://holosol.xyz/.well-known/x402.json',
           vary: 'Accept',
         }
-        if (url.pathname === '/llms.txt') {
+        if (url.pathname === '/llms.txt' || url.pathname === '/llms-full.txt') {
           const s = status()
+          const variant = url.pathname === '/llms-full.txt' ? 'full' : 'index'
           res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=15', ...discoveryHeaders })
-            .end(renderLlmsTxt(s, buildLiveRates(s), reqOrigin))
+            .end(req.method === 'HEAD' ? '' : renderLlmsTxt(s, buildLiveRates(s), reqOrigin, variant))
           return
         }
         if (url.pathname === '/') {

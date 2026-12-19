@@ -1723,22 +1723,49 @@ function resolveCatalogOrigin(req: IncomingMessage, fallbackOrigin: string): str
   return fallbackOrigin
 }
 
-export function buildLlmsTxtX402Section(options?: X402CatalogOptions): string {
+export function buildLlmsTxtX402Section(options?: X402CatalogOptions, variant: 'index' | 'full' = 'full'): string {
   const cfg = resolveOptions(options)
   const lines = [
     '## Specialized x402 v2 Micro-APIs (0 SOL Gas Solana USDC)',
     `- Discovery: ${cfg.origin}/.well-known/x402.json (dual v1+v2), ${cfg.origin}/openapi.json (pay v0.30.0), ${cfg.origin}/.well-known/mcp.json, ${cfg.origin}/mcp, ${cfg.origin}/.well-known/agent-card.json`,
+  ]
+  if (variant === 'index') {
+    lines.push(
+      `- Full Endpoint Catalog: ${cfg.origin}/llms-full.txt (${cfg.endpoints.length} endpoints)`,
+      `- MCP Streamable HTTP: ${cfg.origin}/mcp returns <= 32 curated core + meta tools by default (ftl_search_tools, ftl_invoke_tool, ftl_list_programs); pass ?all=1 or params.includeAll=true for full catalog`,
+    )
+  }
+  lines.push(
     `- Facilitators (0 SOL gas): ${cfg.facilitators.map(f => `${f.name} (${f.url})`).join(', ')}`,
     `- Zero-SDK Session Reuse: POST ${cfg.holosolOrigin}/x402/claim -> pass X-Holosol-Session header`,
     `- Active Endpoints: ${cfg.endpoints.length} (${cfg.staticCount} core + ${cfg.dynamicCount} dynamically discovered)`,
-  ]
-  for (const ep of cfg.endpoints) {
+  )
+  if (variant === 'index') {
+    lines.push(`- Dynamically discovered endpoints: ${cfg.dynamicCount} listed in ${cfg.origin}/llms-full.txt and ${cfg.origin}/.well-known/x402.json`)
+  }
+  const listed = variant === 'index' ? cfg.endpoints.filter(ep => !ep.dynamic) : cfg.endpoints
+  for (const ep of listed) {
     const usd = formatMicroUsdcToUsd(ep.priceUsdcMicro)
     const summary = normalizePaySummary(ep.summary, ep.id)
     const tag = ep.dynamic ? ' [discovered]' : ''
     lines.push(`- POST ${ep.path} ($${usd} USDC) : ${summary}${tag}`)
   }
   return lines.join('\n')
+}
+
+export function buildLlmsFullProtocolSurface(options?: X402CatalogOptions): string {
+  const cfg = resolveOptions(options)
+  return [
+    '## Full Protocol Surface',
+    `- RFC 9727 API Catalog: ${cfg.origin}/.well-known/api-catalog`,
+    `- MCP Server Card: ${cfg.origin}/.well-known/mcp/server-card.json & ${cfg.origin}/mcp/server-card`,
+    `- AI Catalog: ${cfg.origin}/.well-known/ai-catalog.json`,
+    `- Agent Skills: ${cfg.origin}/.well-known/agent-skills/index.json`,
+    `- DID:web: ${cfg.origin}/.well-known/did.json`,
+    `- A2A v1.0 & v0.3: ${cfg.origin}/.well-known/agent-card.json & POST ${cfg.origin}/a2a`,
+    '- Payment Rails: x402 v2 (Solana USDC, Base USDC, X Layer USDt0 0x779Ded0c9e1022225f8E0630b35a9b54bE713736)',
+    '- Live /wrap Integration: https://torosol.fun/wrap (62sN5ruW, Fwd8W2RJ, SP12tWFx, ETZVHjJs)',
+  ].join('\n')
 }
 
 export function createX402CatalogHandler(options?: X402CatalogOptions) {

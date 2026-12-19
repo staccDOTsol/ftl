@@ -14,6 +14,7 @@ import {
   SOLANA_USDC_ATA,
   SOLANA_USDC_MINT,
   buildAgentCard,
+  buildLlmsFullProtocolSurface,
   buildLlmsTxtX402Section,
   buildMcpManifest,
   buildOpenApiSpec,
@@ -303,6 +304,18 @@ describe('FTL x402 catalog, OpenAPI 3.1 (pay v0.30.0), MCP, and Agent Card', () 
     const llms = buildLlmsTxtX402Section(opts)
     assert.match(llms, /Active Endpoints: 15 \(14 core \+ 1 dynamically discovered\)/)
     assert.match(llms, /POST \/api\/x402\/d\/meteora-dlmm\/add-liquidity-by-strategy \(\$0\.0006 USDC\)/)
+
+    const llmsIndex = buildLlmsTxtX402Section(opts, 'index')
+    assert.match(llmsIndex, /Active Endpoints: 15 \(14 core \+ 1 dynamically discovered\)/)
+    assert.match(llmsIndex, /Full Endpoint Catalog: https:\/\/ftl\.holosol\.xyz\/llms-full\.txt \(15 endpoints\)/)
+    assert.match(llmsIndex, /MCP Streamable HTTP: /)
+    assert.match(llmsIndex, /Dynamically discovered endpoints: 1 listed in https:\/\/ftl\.holosol\.xyz\/llms-full\.txt and https:\/\/ftl\.holosol\.xyz\/\.well-known\/x402\.json/)
+    assert.ok(!llmsIndex.includes('/api/x402/d/meteora-dlmm/add-liquidity-by-strategy'))
+    assert.ok(llmsIndex.includes('/api/x402/lp-zap/in'))
+
+    const surface = buildLlmsFullProtocolSurface(opts)
+    assert.match(surface, /## Full Protocol Surface/)
+    assert.match(surface, /RFC 9727 API Catalog: https:\/\/ftl\.holosol\.xyz\/\.well-known\/api-catalog/)
 
     // Verify dynamic entries pass through uncapped (zero arbitrary 64 ceiling)
     const manyDynamic: DynamicX402Entry[] = Array.from({ length: 80 }, (_, i) => ({
