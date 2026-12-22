@@ -37,6 +37,13 @@ export function primaryStreamFresh(stats: Pick<LaneStats, 'connected' | 'lastDat
   return stats.connected && stats.lastDataTs !== undefined && stats.lastDataTs <= now &&
     now - stats.lastDataTs <= 15_000
 }
+/** How long slot ticks alone may keep the primary marked fresh after the last transaction (or the connect). */
+export const SLOT_ONLY_GRACE_MS = 60_000
+export function slotKeepsPrimaryFresh(lastTxTs: number, now = Date.now()): boolean {
+  // slotSubscribe keeps ticking even when transactionSubscribe is refused or silently unsupported,
+  // so slots count as data only while transactions are also arriving.
+  return lastTxTs > 0 && now - lastTxTs <= SLOT_ONLY_GRACE_MS
+}
 let sink: Sink
 export function setSink(s: Sink) { sink = s }
 const lane = (_chain: 'solana', l: Lane, _enabled: boolean) => sink.stats(l)
@@ -168,6 +175,7 @@ export function wsTransactionLane(l: Lane, wssUrl: string, token?: string) {
       const ws = new WebSocket(wssUrl, Object.keys(headers).length ? { headers } : undefined)
       let ping: NodeJS.Timeout | undefined
       let lastPulse = 0
+      let lastTxTs = 0
       const subscribe = (programs: string[]) => {
         ws.send(JSON.stringify({
           jsonrpc: '2.0', id: 1, method: 'transactionSubscribe',
@@ -188,6 +196,7 @@ export function wsTransactionLane(l: Lane, wssUrl: string, token?: string) {
           ls.activeStreams = 1
           ls.reason = undefined
           attempt = 0
+          lastTxTs = Date.now() // grace period for the first transaction after connect
           console.log(`[sol:${l}:ws] subscribed (${ls.filterPrograms} programs)`)
           ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.ping() }, 20_000)
         })
@@ -212,7 +221,8 @@ export function wsTransactionLane(l: Lane, wssUrl: string, token?: string) {
             if (Number.isSafeInteger(slot) && slot >= 0) {
               ls.lastMsgTs = now
               if (l === 'geyser-primary') {
-                ls.lastDataTs = now
+                if (slotKeepsPrimaryFresh(lastTxTs, now)) ls.lastDataTs = now
+                else ls.reason = `slots arriving but no transactions for ${Math.round((now - lastTxTs) / 1000)}s`
                 if (ls.lastSlot === undefined || slot > ls.lastSlot) ls.lastSlot = slot
               }
             }
@@ -221,6 +231,8 @@ export function wsTransactionLane(l: Lane, wssUrl: string, token?: string) {
           if (msg.method !== 'transactionNotification') return
           ls.msgs++
           ls.lastMsgTs = now
+          lastTxTs = now
+          if (ls.reason?.startsWith('slots arriving')) ls.reason = undefined
           if (l === 'geyser-primary') ls.lastDataTs = now
           if (now - lastPulse >= 5_000) {
             lastPulse = now
