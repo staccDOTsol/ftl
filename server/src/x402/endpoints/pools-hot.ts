@@ -6,6 +6,7 @@ import type { IncomingMessage } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import { programIds as solanaProgramIds, venueOf as solanaVenueOf } from '../../solana/programs.ts'
 import { validPublicKey } from '../../solana/router.ts'
+import { firehoseDownAndEmpty, firehoseDownResponse } from '../firehose-gate.ts'
 
 export const LP_ZAP_PROGRAM_ID = 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
 
@@ -923,6 +924,7 @@ export async function handlePoolsHot(
         || ((b.lastEventTs ?? 0) - (a.lastEventTs ?? 0))
     })
 
+    if (firehoseDownAndEmpty(ctx, totalEventsInWindow)) return firehoseDownResponse()
     const returnedPools = snapshots.slice(0, input.limit)
     const lanesConnected = await resolveLanesConnected(ctx)
 

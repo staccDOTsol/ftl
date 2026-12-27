@@ -2,6 +2,7 @@
 // Real-time top Solana LP whale leaderboard and live copy-LP signal feed with
 // ready-to-zap pool parameters across FTL's 37 indexed Solana DEXs.
 
+import { firehoseDownAndEmpty, firehoseDownResponse } from '../firehose-gate.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { FEE_BPS, LP_ZAP_DECLARED_PROGRAM_ID } from '../../solana/compose.ts'
 import { isPoolStatsVenue } from '../../solana/pool-stats.ts'
@@ -1389,6 +1390,9 @@ export const walletsTopLpsEndpoint: X402EndpointSpec = {
             : null
       const nowMs = nowFn ? nowFn() : Date.now()
       const payload = queryTopLps(database, input, composerProgramId, nowMs)
+      const board = Array.isArray((payload as any)?.leaderboard) ? ((payload as any).leaderboard as Array<{ windowEvents?: unknown }>) : []
+      const windowEvents = board.reduce((n, r) => n + (Number(r?.windowEvents) || 0), 0)
+      if (firehoseDownAndEmpty(ctx, windowEvents)) return firehoseDownResponse()
       return { status: 200, body: payload }
     } catch (err) {
       if (err instanceof ValidationError) {

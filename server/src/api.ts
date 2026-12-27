@@ -131,6 +131,8 @@ const paidLearnProgram: typeof handleComposerService.learnProgram = async (...ar
 }
 const x402Services: Record<string, unknown> = {
   db,
+  // Lets paid read endpoints refuse (503, unsettled) instead of charging for an empty window while the firehose is down.
+  solanaLanesConnected: () => laneStatus().filter(l => l.chain === 'solana' && l.enabled && l.connected).length,
   rpcUrl: config.solanaQuoteRpc,
   quoteRpcUrl: config.solanaQuoteRpc,
   dasUrl: config.solanaDasRpc,

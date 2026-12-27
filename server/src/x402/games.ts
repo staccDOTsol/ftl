@@ -2,6 +2,7 @@
 // Every metric is computed strictly from live SQLite firehose rows (events, pools, tokens, wallets),
 // live mainnet slot telemetry, and deterministic math. Zero fabricated APYs or win rates.
 
+import { firehoseDownAndEmpty, firehoseDownResponse } from './firehose-gate.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction, ComputeBudgetProgram } from '@solana/web3.js'
 import {
@@ -616,6 +617,7 @@ export const gameCopyLpEndpoint: X402EndpointSpec = {
     }
     const svc = isPlainObject(ctx.services) ? ctx.services : {}
     const signals = queryCopyLpSignals(db, windowHours, limit)
+    if (firehoseDownAndEmpty(ctx, signals.length)) return firehoseDownResponse()
     const slot = queryLatestSlot(db)
     const composerProgramId = typeof svc.composerProgramId === 'string' ? svc.composerProgramId : LP_ZAP_DECLARED_PROGRAM_ID
     let atomicTx: Record<string, unknown> | undefined
@@ -706,6 +708,7 @@ export const gameFeeSniperEndpoint: X402EndpointSpec = {
     }
     const svc = isPlainObject(ctx.services) ? ctx.services : {}
     const pools = queryFeeSniperPools(db, windowHours, limit, venue)
+    if (firehoseDownAndEmpty(ctx, pools.length)) return firehoseDownResponse()
     const slot = queryLatestSlot(db)
     const composerProgramId = typeof svc.composerProgramId === 'string' ? svc.composerProgramId : LP_ZAP_DECLARED_PROGRAM_ID
     let atomicTx: Record<string, unknown> | undefined
