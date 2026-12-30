@@ -241,6 +241,25 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
   const fetcher = options.fetch ?? fetch
   const composerProgramId = options.composerProgramId ?? LP_ZAP_DECLARED_PROGRAM_ID
   const composerPubkey = new PublicKey(composerProgramId)
+
+  // A closed upgradeable program keeps its executable program account, so only
+  // its ProgramData account shows whether it can still run. null = unreadable.
+  let programLiveCache: { at: number; live: boolean } | null = null
+  async function composerProgramLive(): Promise<boolean | null> {
+    if (programLiveCache && Date.now() - programLiveCache.at < 60_000) return programLiveCache.live
+    try {
+      const [programData] = PublicKey.findProgramAddressSync(
+        [composerPubkey.toBuffer()],
+        new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
+      )
+      const r = await rpc('getAccountInfo', [programData.toBase58(), { encoding: 'base64', dataSlice: { offset: 0, length: 0 } }])
+      if (!r || typeof r !== 'object' || !('value' in r)) return null
+      programLiveCache = { at: Date.now(), live: r.value !== null }
+      return programLiveCache.live
+    } catch {
+      return null
+    }
+  }
   const onchainIdlCache = new Map<string, { at: number; idl: any | null }>()
 
   const recognizedPrograms: Record<string, string> = {
@@ -949,8 +968,10 @@ export function createComposerServiceHandler(options: ComposerServiceOptions) {
 
     try {
       if (req.method === 'GET' && (subPath === '/' || subPath === '/health')) {
+        const programLive = await composerProgramLive()
         reply(res, 200, {
-          ok: true,
+          ok: programLive !== false,
+          programLive,
           version: '4.1.0',
           programId: composerProgramId,
           feeBps: Number(FEE_BPS),

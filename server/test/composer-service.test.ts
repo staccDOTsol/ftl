@@ -11,6 +11,10 @@ const TARGET_PROG = Keypair.fromSeed(new Uint8Array(32).fill(19)).publicKey.toBa
 const CONST_PDA = Keypair.fromSeed(new Uint8Array(32).fill(23)).publicKey.toBase58()
 const SAMPLE_MINT = Keypair.fromSeed(new Uint8Array(32).fill(29)).publicKey.toBase58()
 const PROGRAM = 'ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ'
+const COMPOSER_PROGRAM_DATA = PublicKey.findProgramAddressSync(
+  [new PublicKey('ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ').toBuffer()],
+  new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
+)[0].toBase58()
 const BLOCKHASH = new PublicKey('11111111111111111111111111111111').toBase58()
 const SAMPLE_IX_DATA = bs58.encode(Buffer.from([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x01, 0x02]))
 
@@ -23,6 +27,9 @@ const fakeRpc: typeof fetch = (async (_input: any, init?: RequestInit) => {
     return Response.json({ jsonrpc: '2.0', id: req.id, result: { value: { err: null, logs: [`Program ${PROGRAM} invoke [1]`, `Program ${PROGRAM} success`], unitsConsumed: 14_200 } } })
   }
   if (req.method === 'getAccountInfo') {
+    if (req.params?.[0] === COMPOSER_PROGRAM_DATA) {
+      return Response.json({ jsonrpc: '2.0', id: req.id, result: { value: { executable: false, owner: 'BPFLoaderUpgradeab1e11111111111111111111111', lamports: 1, data: ['', 'base64'] } } })
+    }
     if (req.params?.[0] === TARGET_PROG) {
       return Response.json({
         jsonrpc: '2.0',
