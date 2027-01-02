@@ -1232,16 +1232,18 @@ function scoreAudit(
   if (lpDepth.available) {
     if (lpDepth.indexedPoolCount === 0) {
       const hasVaults = (holders.offCurveVaultPct ?? 0) >= 1
-      if (!hasVaults) {
+      if (!holders.available) {
+        push('LP_POOLS_UNVERIFIED', 'info', 0, 'No pools in FTL recent-pool index and holder data is missing; liquidity is unverified, not absent')
+      } else if (!hasVaults) {
         push('NO_INDEXED_LP_POOLS', 'medium', 10, 'No indexed LP pools across 37 DEXs and no significant off-curve LP vaults detected')
       } else {
         push('NO_RECENT_FTL_POOLS', 'info', 0, 'No pools in FTL young-liquidity window, though off-curve vaults hold supply')
       }
     } else if (lpDepth.totalTvlUsd !== null) {
       if (lpDepth.totalTvlUsd < 1_000) {
-        push('SHALLOW_LP_DEPTH', 'high', 20, `Measured DEX LP depth is very shallow ($${lpDepth.totalTvlUsd.toFixed(2)} TVL)`)
+        push('SHALLOW_LP_DEPTH', 'high', 20, `LP depth across the ${lpDepth.indexedPoolCount} pool(s) FTL checked is very shallow ($${lpDepth.totalTvlUsd.toFixed(2)} TVL); other pools may exist`)
       } else if (lpDepth.totalTvlUsd < 10_000) {
-        push('LOW_LP_DEPTH', 'medium', 10, `Measured DEX LP depth is modest ($${lpDepth.totalTvlUsd.toFixed(2)} TVL)`)
+        push('LOW_LP_DEPTH', 'medium', 10, `LP depth across the ${lpDepth.indexedPoolCount} pool(s) FTL checked is modest ($${lpDepth.totalTvlUsd.toFixed(2)} TVL); other pools may exist`)
       }
     }
     if (lpDepth.recentFlow.removes >= 3 && lpDepth.recentFlow.removes > lpDepth.recentFlow.adds + lpDepth.recentFlow.inits) {
@@ -1366,6 +1368,7 @@ export async function handleTokenSafety(
         latencyMs: Math.max(0, now() - startedAt),
         safetyScore,
         riskLevel,
+        complete: (!input.includeHolders || holders.available) && (!input.includePools || lpDepth.available),
         flags,
         mintInfo: mintAudit,
         token2022,
@@ -1579,6 +1582,7 @@ export const tokenSafetyEndpoint: X402EndpointSpec = {
       latencyMs: { type: 'integer' },
       safetyScore: { type: 'integer', minimum: 0, maximum: 100 },
       riskLevel: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+      complete: { type: 'boolean', description: 'False when holder or pool data requested could not be read; a low-risk score is then not a full check.' },
       flags: {
         type: 'array',
         items: {

@@ -608,6 +608,16 @@ test('partial holder RPC failure degrades gracefully to 200 with HOLDER_DATA_UNA
   assert.equal(b.ok, true)
   assert.equal(b.holders.available, false)
   assert.ok(b.flags.some((f: any) => f.code === 'HOLDER_DATA_UNAVAILABLE'))
+  assert.equal(b.complete, false)
+
+  const withPools = await handleTokenSafety(
+    { mint: CLEAN_MINT },
+    { rpcUrl: SECRET_RPC_URL, fetch: partialFetch, db: null },
+  )
+  assert.equal(withPools.status, 200)
+  const p = withPools.body as any
+  assert.ok(p.flags.some((f: any) => f.code === 'LP_POOLS_UNVERIFIED'))
+  assert.ok(!p.flags.some((f: any) => f.code === 'NO_INDEXED_LP_POOLS'))
 })
 
 test('works with paywall X402HandlerContext shape (services injected via ctx.services)', async () => {
